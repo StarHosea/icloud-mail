@@ -74,11 +74,11 @@
           </template>
         </el-table-column>
         <el-table-column :label="tt('操作', 'Actions')" width="85">
-          <template #default="{row}"><el-button link type="danger" :disabled="!!row.account_id || saving || checking" @click="remove(row)">{{ tt("移除", "Remove") }}</el-button></template>
+          <template #default="{row}"><el-button link type="danger" :disabled="saving || checking" @click="remove(row)">{{ tt("移除", "Remove") }}</el-button></template>
         </el-table-column>
       </el-table>
       <el-pagination v-if="visible.length > 25" v-model:current-page="page" :page-size="25" :total="visible.length" layout="prev, pager, next" />
-      <p>{{ tt("已分配代理连续两次连接失败后，系统先验证空闲代理再切换。无可用代理时保留原配置。账号锁定、限流或风控暂停不会触发切换。", "After two connection failures the system verifies a spare before switching. Without a spare the original assignment remains. Account locks, rate limits and risk holds do not trigger a switch.") }}</p>
+      <p>{{ tt("使用代理时连接失败或移除已分配代理时，系统会先验证空闲代理，再自动切换。没有可用代理时保留原配置。账号锁定、限流或风控暂停不会触发切换。", "When a connection fails or you remove an assigned proxy, the system verifies a spare before switching. Without a spare the original assignment remains. Account locks, rate limits and risk holds do not trigger a switch.") }}</p>
     </div>
   </section>
 </template>
@@ -101,7 +101,7 @@ const done = computed(() => check.value.online + check.value.failed + check.valu
 const percent = computed(() => check.value.total ? Math.round(100 * done.value / check.value.total) : 0);
 const checkTitle = computed(() => {
   const c = check.value;
-  if (c.queued) return tt("已排队，等待巡检结束", "Queued for the next check");
+  if (c.queued) return tt("已排队，等待检测", "Queued for the next check");
   if (c.interrupted) return tt("检测中断，请重试", "Check interrupted. Please retry.");
   if (c.running) return tt(`全池检测中 · ${done.value}/${c.total}`, `Checking all · ${done.value}/${c.total}`);
   return tt("上次全池检测", "Last full check") + " · " + new Date(c.finished_at).toLocaleString();
@@ -121,7 +121,7 @@ const visible = computed(() => items.value.filter(row => matches(row,filter.valu
   [row.address,row.account,row.exit_ip,row.id].join(" ").toLowerCase().includes(query.value.trim().toLowerCase())));
 function connection(row) {
   if (row.failures >= 2) return tt("不可用", "Offline");
-  if (row.failures) return tt("等待复测", "Rechecking");
+  if (row.failures) return tt("连接失败", "Failed");
   return row.checked_at ? tt("可连接", "Online") : tt("待检测", "Pending");
 }
 function riskLabel(row) {
@@ -137,10 +137,10 @@ function riskLabel(row) {
 let generation = 0, timer, disposed = false;
 function scheduleRefresh() {
   clearTimeout(timer);
-  if (!disposed) timer = setTimeout(() => {
+  if (!disposed && checking.value) timer = setTimeout(() => {
     if (!document.hidden && !saving.value && !starting.value && !loading.value) refresh();
     else scheduleRefresh();
-  }, checking.value ? 2000 : 30000);
+  }, 2000);
 }
 async function checkAll() {
   if (checking.value || saving.value || !items.value.length) return;
@@ -184,10 +184,13 @@ async function importEntries() {
   finally { saving.value = false; }
 }
 async function remove(row) {
-  try { await ElMessageBox.confirm(tt(`移除空闲代理 #${row.id}？`, `Remove unassigned proxy #${row.id}?`)); } catch { return; }
+  const message = row.account_id
+    ? tt(`将 ${row.account} 切换至可用的空闲代理并移除 #${row.id}？没有可用代理时将取消移除。`, `Switch ${row.account} to a verified spare and remove #${row.id}? If none is available, the proxy will be kept.`)
+    : tt(`移除空闲代理 #${row.id}？`, `Remove unassigned proxy #${row.id}?`);
+  try { await ElMessageBox.confirm(message); } catch { return; }
   saving.value = true;
   try {
-    await apiRequest(path + "/" + row.id, { method: "DELETE", csrfToken: auth.state.csrfToken });
+    await apiRequest(path + "/" + row.id + "?account_id=" + row.account_id, { method: "DELETE", csrfToken: auth.state.csrfToken });
     await refresh();
   } catch (e) { error.value = e.message; }
   finally { saving.value = false; }

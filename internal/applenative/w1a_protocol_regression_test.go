@@ -947,3 +947,23 @@ func TestReplayProtectionFakeSuccessAndPrivacyConsentBoundary(t *testing.T) {
 }
 
 var _ = strconv.Itoa
+
+func TestSidecarReportsOnlyProxyDialErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		json.NewEncoder(w).Encode(map[string]string{"error": strings.TrimPrefix(r.URL.Path, "/")})
+	}))
+	defer srv.Close()
+	calls := 0
+	client := (&DeviceSidecarClient{baseURL: srv.URL, client: srv.Client(), timeout: time.Second}).WithDeviceOptions(SidecarDeviceOptions{
+		ProxyURL: "http://proxy.example.com:8080", OnProxyDialFailure: func() { calls++ },
+	})
+	for _, code := range []string{"store_transport_failed", "store_dial_failed", "proxy_dial_failed", "socks5_auth_failed"} {
+		if err := client.doJSONLimited(context.Background(), http.MethodGet, "/"+code, nil, nil, 1024); err == nil {
+			t.Fatal("expected failure")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("received %d proxy failures", calls)
+	}
+}

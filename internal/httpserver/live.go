@@ -3,9 +3,6 @@ package httpserver
 import (
 	"context"
 	"errors"
-	"github.com/gin-gonic/gin"
-	"icloud-api/internal/domain"
-	"icloud-api/internal/mail"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -13,6 +10,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"icloud-api/internal/domain"
+	"icloud-api/internal/mail"
 )
 
 func (s *Server) livePreview(alias domain.Alias, m domain.LiveMessage, remote, admin bool) inboxMessageDTO {
@@ -107,7 +109,8 @@ func (s *Server) adminTrashMessage(c *gin.Context) {
 	writeAdminAPIData(c, http.StatusOK, gin.H{"moved": true})
 }
 func (s *Server) liveSearch(c *gin.Context, ids []int64, aliasID int64, f adminInboxFilter, limit, offset int) {
-	ctx := c.Request.Context()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 55*time.Second)
+	defer cancel()
 	accounts, err := s.store.ListEnabledAccounts(ctx)
 	if err != nil {
 		s.writeAdminAPIStoreReadError(c, err)
@@ -117,6 +120,11 @@ func (s *Server) liveSearch(c *gin.Context, ids []int64, aliasID int64, f adminI
 	warning := ""
 	capped := false
 	for _, a := range accounts {
+		if ctx.Err() != nil {
+			warning = "部分 iCloud 邮箱查询超时"
+			capped = true
+			break
+		}
 		if ids != nil && !slices.Contains(ids, a.ID) {
 			continue
 		}

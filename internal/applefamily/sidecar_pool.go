@@ -261,13 +261,14 @@ func (s *Service) MigrateSidecarAccount(ctx context.Context, accountID int64, no
 			}
 			hwProfile := applenative.ResolveDeviceHardwareProfile(bundle.Identity)
 			target = target.WithDeviceOptions(applenative.SidecarDeviceOptions{
-				ProxyURL:         proxy.Endpoint,
-				UpstreamProxyURL: proxy.Upstream,
-				UserAgent:        hwProfile.AKDUserAgent,
-				OSVersion:        hwProfile.OSVersion,
-				RequireProxy:     requireProxy,
-				IdentityVersion:  bundle.Identity.IdentityVersion,
-				MACAddress:       mac,
+				OnProxyDialFailure: proxy.ReportDialFailure,
+				ProxyURL:           proxy.Endpoint,
+				UpstreamProxyURL:   proxy.Upstream,
+				UserAgent:          hwProfile.AKDUserAgent,
+				OSVersion:          hwProfile.OSVersion,
+				RequireProxy:       requireProxy,
+				IdentityVersion:    bundle.Identity.IdentityVersion,
+				MACAddress:         mac,
 			})
 			if _, err = target.GetHeaders(ctx, identifier, bundle.Identity.SerialNumber, token, applenative.ResolveDeviceHardwareProfile(bundle.Identity)); err != nil {
 				return err

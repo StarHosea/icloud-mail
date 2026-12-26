@@ -29,9 +29,10 @@ type Endpoint struct {
 
 // Config describes a final proxy and an optional proxy used to reach it.
 type Config struct {
-	Endpoint  string
-	Upstream  string
-	TLSConfig *tls.Config
+	accountID, revision int64
+	Endpoint            string
+	Upstream            string
+	TLSConfig           *tls.Config
 	// Policy overrides the process-wide address policy (see DefaultPolicy).
 	Policy *Policy
 }
@@ -194,7 +195,51 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// Only saved account routes report failures. Default routes, tests and spare
+// probes use plain Config values, so probing cannot recursively trigger swaps.
+func AccountConfig(endpoint, upstream string, accountID, revision int64) Config {
+	return Config{Endpoint: endpoint, Upstream: upstream, accountID: accountID, revision: revision}
+}
+
+// ForProbe prevents diagnostic requests from triggering account changes.
+func (c Config) ForProbe() Config {
+	c.accountID, c.revision = 0, 0
+	return c
+}
+
+type AccountDialFailure func(accountID, revision int64, poolKey string)
+
+var accountDialFailure atomic.Pointer[AccountDialFailure]
+
+func SetAccountDialFailureHandler(handler AccountDialFailure) {
+	if handler == nil {
+		accountDialFailure.Store(nil)
+		return
+	}
+	accountDialFailure.Store(&handler)
+}
+
 func (c Config) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := c.dialContext(ctx, network, address)
+	var failure *ConnectError
+	if errors.As(err, &failure) && failure.Hop == "endpoint" && !errors.Is(err, ErrBlockedAddress) && ctx.Err() != context.Canceled {
+		c.ReportDialFailure()
+	}
+	return conn, err
+}
+
+// ReportDialFailure is also used by transports that dial via the device service.
+func (c Config) ReportDialFailure() {
+	handler := accountDialFailure.Load()
+	if handler == nil || c.accountID <= 0 || c.revision <= 0 || c.Upstream != "" {
+		return
+	}
+	if ep, err := Parse(c.Endpoint); err == nil {
+		(*handler)(c.accountID, c.revision, ep.PoolKey())
+	}
+}
+
+func (c Config) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if network != "tcp" && !strings.HasPrefix(network, "tcp") {
 		return nil, errors.New("proxy supports TCP networks only")
 	}

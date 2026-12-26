@@ -81,18 +81,12 @@ func exerciseProxyPool(t *testing.T, s *Store) {
 	if !errors.Is(s.DeleteFreeProxy(ctx, old.ID), ErrProxyInUse) {
 		t.Fatal("deleted an assigned proxy")
 	}
-	if _, err = s.RecordPoolProbe(ctx, old.ID, false); err != nil {
-		t.Fatal(err)
-	}
 	spare := items[2]
-	if _, err = s.RecordPoolProbe(ctx, spare.ID, true); err != nil {
-		t.Fatal(err)
+	if id, err := s.RecordAccountDialFailure(ctx, old.AccountID, old.Revision+1, input[0].Endpoint.PoolKey()); err != nil || id != 0 {
+		t.Fatalf("accepted stale failure: %d %v", id, err)
 	}
-	if err = s.ReplaceFailedProxy(ctx, old, spare.ID); !errors.Is(err, ErrInvalidAccountProxy) {
-		t.Fatalf("one failure: %v", err)
-	}
-	if _, err = s.RecordPoolProbe(ctx, old.ID, false); err != nil {
-		t.Fatal(err)
+	if id, err := s.RecordAccountDialFailure(ctx, old.AccountID, old.Revision, input[0].Endpoint.PoolKey()); err != nil || id != old.ID {
+		t.Fatalf("missed dial failure: %d %v", id, err)
 	}
 	if err = s.ReplaceFailedProxy(ctx, old, spare.ID); !errors.Is(err, ErrInvalidAccountProxy) {
 		t.Fatalf("risk hold ignored: %v", err)
@@ -131,10 +125,20 @@ func exerciseProxyPool(t *testing.T, s *Store) {
 	if err != nil || items[0].Risk != "risk_lock_isolated" {
 		t.Fatalf("missing risk: %v %v", items, err)
 	}
+	if err = s.ReplaceAndDeleteProxy(ctx, items[1], spare.ID); !errors.Is(err, ErrProxyPoolEmpty) {
+		t.Fatalf("removed with occupied spare: %v", err)
+	}
 	if err = s.DeleteAccount(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = create(5); err != nil {
+	if err = s.ReplaceAndDeleteProxy(ctx, items[1], spare.ID); err != nil {
 		t.Fatal(err)
+	}
+	remaining, err := s.ListProxyPool(ctx)
+	if err != nil || len(remaining) != 2 || remaining[1].ID != spare.ID || remaining[1].AccountID != items[1].AccountID || remaining[1].Revision != items[1].Revision+1 {
+		t.Fatalf("remove did not transfer assignment: %+v %v", remaining, err)
+	}
+	if _, err = create(5); !errors.Is(err, ErrProxyPoolEmpty) {
+		t.Fatalf("unexpected capacity: %v", err)
 	}
 }

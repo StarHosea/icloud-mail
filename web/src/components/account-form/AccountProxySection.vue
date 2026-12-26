@@ -40,7 +40,7 @@
       </p>
       <p v-if="proxy.enabled" class="field-help">{{ proxy.upstreamConfigured
         ? tt("已配置前置代理，不自动切换。", "An upstream proxy disables automatic switching.")
-        : proxy.poolId ? tt("池内代理连续两次连接失败后，会尝试切换到可用的空闲代理。", "After two failed checks, the system checks for a healthy spare.")
+        : proxy.poolId ? tt("使用池内代理时连接失败，会尝试切换到已验证的空闲代理。", "If the proxy connection fails, the system tries to switch to a verified spare.")
         : tt("此代理未加入代理池。导入其他代理不会更改当前分配。", "This proxy is outside the pool. Importing other proxies keeps this assignment.") }}</p>
     </div>
 

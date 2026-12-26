@@ -6,7 +6,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"icloud-api/internal/store"
 )
@@ -44,14 +43,9 @@ func TestManualPoolCheckCoalescesAndReports(t *testing.T) {
 	}
 }
 
-func TestManualPoolCheckIgnoresFreshnessButHonorsProtection(t *testing.T) {
-	now := time.Now()
-	p := store.ProxyPoolItem{Enabled: true, CheckedAt: &now}
-	if shouldProbePoolItem(p, false) || !shouldProbePoolItem(p, true) {
-		t.Fatal("manual checks must recheck idle slots")
-	}
+func TestManualPoolCheckHonorsProtection(t *testing.T) {
 	s := &Server{}
-	s.checkProxyPool(context.Background(), []store.ProxyPoolItem{{Enabled: false}, {Enabled: true, Risk: "risk_cascade"}, {Enabled: true, Risk: "shared_rate_limit"}}, true)
+	s.checkProxyPool(context.Background(), []store.ProxyPoolItem{{Enabled: false}, {Enabled: true, Risk: "risk_cascade"}, {Enabled: true, Risk: "shared_rate_limit"}})
 	if s.proxyPoolChecks.snapshot().Skipped != 3 {
 		t.Fatal("protected slots should be skipped")
 	}

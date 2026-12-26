@@ -188,6 +188,13 @@ func (s *Store) DeleteFreeProxy(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.deleteFreeProxyTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) deleteFreeProxyTx(ctx context.Context, tx *sql.Tx, id int64) error {
 	res, err := s.txExecContext(ctx, tx, `DELETE FROM proxy_pool p WHERE id=? AND NOT EXISTS(SELECT 1 FROM account_proxy_configs WHERE enabled AND pool_key=p.pool_key)`, id)
 	if err != nil {
 		return err
@@ -195,7 +202,7 @@ func (s *Store) DeleteFreeProxy(ctx context.Context, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrProxyInUse
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) PoolProbeEndpoint(ctx context.Context, id int64) (string, error) {
@@ -271,9 +278,31 @@ func (s *Store) allocateProxyTx(ctx context.Context, tx *sql.Tx, accountID, pref
 	return s.saveAccountProxyConfigTx(ctx, tx, accountID, domain.AccountProxyConfig{Enabled: true, EndpointCiphertext: encrypted})
 }
 
-// Switch only after two failed checks and a successful check of a free spare.
+// RecordAccountDialFailure ignores late errors from obsolete account transports.
+func (s *Store) RecordAccountDialFailure(ctx context.Context, accountID, revision int64, key string) (int64, error) {
+	var id int64
+	err := s.queryRowContext(ctx, `UPDATE proxy_pool p SET failures=LEAST(2,p.failures+1), checked_at=NOW()
+        FROM account_proxy_configs c WHERE c.enabled AND c.upstream_ciphertext=''
+        AND c.account_id=? AND c.revision=? AND c.pool_key=? AND p.pool_key=c.pool_key RETURNING p.id`,
+		accountID, revision, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
+// Switch after a failed dial and a successful check of a free spare.
 // Reject stale observations following an edit, a concurrent switch or recovery.
 func (s *Store) ReplaceFailedProxy(ctx context.Context, old ProxyPoolItem, spare int64) error {
+	return s.replacePoolProxy(ctx, old, spare, false)
+}
+
+// ReplaceAndDeleteProxy moves the account and removes its old slot atomically.
+func (s *Store) ReplaceAndDeleteProxy(ctx context.Context, old ProxyPoolItem, spare int64) error {
+	return s.replacePoolProxy(ctx, old, spare, true)
+}
+
+func (s *Store) replacePoolProxy(ctx context.Context, old ProxyPoolItem, spare int64, remove bool) error {
 	if old.AccountID <= 0 || spare <= 0 || old.ID == spare {
 		return ErrInvalidAccountProxy
 	}
@@ -289,9 +318,9 @@ func (s *Store) ReplaceFailedProxy(ctx context.Context, old ProxyPoolItem, spare
 	var id int64
 	err = s.txQueryRowContext(ctx, tx, `SELECT p.id FROM proxy_pool p JOIN account_proxy_configs c ON c.pool_key=p.pool_key
  JOIN accounts a ON c.account_id=a.id WHERE p.id=? AND c.account_id=? AND c.revision=? AND a.enabled AND c.enabled AND c.upstream_ciphertext=''
- AND p.failures>=2 AND EXISTS(SELECT 1 FROM proxy_pool WHERE id=? AND checked_at>NOW()-INTERVAL '1 minute' AND failures=0)
+ AND (? OR p.failures>0) AND EXISTS(SELECT 1 FROM proxy_pool WHERE id=? AND checked_at>NOW()-INTERVAL '1 minute' AND failures=0)
  AND NOT EXISTS(SELECT 1 FROM account_risk_states WHERE account_id=a.id AND state NOT IN ('','healthy') AND (frozen_until IS NULL OR frozen_until>NOW()))
- AND NOT EXISTS(SELECT 1`+poolCircuit+` AND (tripped_by_risk OR (state_json::jsonb->>'shared_rate_until')::timestamptz>NOW() OR COALESCE(state_json::jsonb->>'reason','')<>'network')) FOR UPDATE OF p,c`, old.ID, old.AccountID, old.Revision, spare).Scan(&id)
+ AND NOT EXISTS(SELECT 1`+poolCircuit+` AND (tripped_by_risk OR (state_json::jsonb->>'shared_rate_until')::timestamptz>NOW() OR COALESCE(state_json::jsonb->>'reason','')<>'network')) FOR UPDATE OF p,c`, old.ID, old.AccountID, old.Revision, remove, spare).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidAccountProxy
 	}
@@ -300,6 +329,11 @@ func (s *Store) ReplaceFailedProxy(ctx context.Context, old ProxyPoolItem, spare
 	}
 	if err = s.allocateProxyTx(ctx, tx, old.AccountID, spare, false); err != nil {
 		return err
+	}
+	if remove {
+		if err = s.deleteFreeProxyTx(ctx, tx, old.ID); err != nil {
+			return err
+		}
 	}
 	if _, err = s.bumpAccountVersionTx(ctx, tx, old.AccountID, v); err != nil {
 		return err

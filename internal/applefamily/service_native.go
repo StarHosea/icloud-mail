@@ -482,13 +482,14 @@ func (s *Service) newObservedStoreClient(ctx context.Context, account domain.Acc
 			}
 		}
 		signer = signer.WithDeviceOptions(applenative.SidecarDeviceOptions{
-			ProxyURL:         proxyURL,
-			UpstreamProxyURL: upstreamProxyURL,
-			UserAgent:        persona.HardwareProfile.AKDUserAgent,
-			OSVersion:        persona.HardwareProfile.OSVersion,
-			RequireProxy:     requireProxy || proxyURL != "",
-			IdentityVersion:  identity.IdentityVersion,
-			MACAddress:       mac,
+			OnProxyDialFailure: proxy.ReportDialFailure,
+			ProxyURL:           proxyURL,
+			UpstreamProxyURL:   upstreamProxyURL,
+			UserAgent:          persona.HardwareProfile.AKDUserAgent,
+			OSVersion:          persona.HardwareProfile.OSVersion,
+			RequireProxy:       requireProxy || proxyURL != "",
+			IdentityVersion:    identity.IdentityVersion,
+			MACAddress:         mac,
 		})
 	}
 	timeout, attempts := storeClientLimits(ctx, account.ID, s.cfg.NativeTimeout)

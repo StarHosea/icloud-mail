@@ -269,7 +269,7 @@ async function fetchMessages(resolvedAliasId, { tag = activeTag.value, signal, t
       params.set("sort", mailSort.value);
       params.set("order", mailOrder.value);
     }
-    data = await apiRequest(`/aliases/${encodeURIComponent(resolvedAliasId)}/messages?${params.toString()}`, { signal });
+    data = await apiRequest(`/aliases/${encodeURIComponent(resolvedAliasId)}/messages?${params.toString()}`, { signal, timeoutMs: 65_000, bypassCache: true });
   }
   if (!requestGate.isCurrent(ticket)) return;
   applyMessagesPayload(data);

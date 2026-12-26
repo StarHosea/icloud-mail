@@ -108,7 +108,7 @@ func (s *Service) accountProxyForAccount(ctx context.Context, account domain.Acc
 			return nil, fmt.Errorf("decrypt Apple upstream proxy: %w", err)
 		}
 	}
-	config := netproxy.Config{Endpoint: endpoint, Upstream: upstream}
+	config := netproxy.AccountConfig(endpoint, upstream, ownerID, account.Proxy.Revision)
 	if err := config.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid Apple proxy configuration")
 	}

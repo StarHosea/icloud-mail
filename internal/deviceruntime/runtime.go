@@ -23,6 +23,7 @@ import (
 	"icloud-api/internal/config"
 	"icloud-api/internal/hmesync"
 	"icloud-api/internal/httpserver"
+	"icloud-api/internal/netproxy"
 	"icloud-api/internal/secure"
 	"icloud-api/internal/store"
 )
@@ -151,6 +152,8 @@ func Run(cfg config.Config) error {
 	defer listener.Close()
 	runtimeCtx, cancelRuntime := context.WithCancel(context.Background())
 	defer cancelRuntime()
+	netproxy.SetAccountDialFailureHandler(web.ProxyFailureHandler(runtimeCtx))
+	defer netproxy.SetAccountDialFailureHandler(nil)
 	if err := service.StartRuntime(runtimeCtx); err != nil {
 		return err
 	}

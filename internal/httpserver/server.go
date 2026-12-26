@@ -84,6 +84,7 @@ type Server struct {
 	pickupGate                *pickupAdmissionGate
 
 	proxyPoolChecks         proxyPoolChecks
+	proxySwitches           sync.Map
 	poolRefreshMu           sync.Mutex
 	poolRefresh             poolRefreshHealth
 	manualAliasMu           sync.Mutex

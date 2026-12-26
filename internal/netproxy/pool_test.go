@@ -1,6 +1,8 @@
 package netproxy
 
 import (
+	"context"
+	"net"
 	"strings"
 	"testing"
 )
@@ -27,5 +29,57 @@ func TestProxyPoolSessions(t *testing.T) {
 		if _, err := ParsePoolEndpoint(raw, "socks5"); err == nil {
 			t.Errorf("accepted invalid proxy %q", raw)
 		}
+	}
+}
+
+func TestOnlySavedAccountDialFailuresNotify(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "http://" + listener.Addr().String()
+	listener.Close()
+	ep, err := Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := ParsePolicy("", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	SetAccountDialFailureHandler(func(id, revision int64, key string) {
+		calls++
+		if id != 7 || revision != 3 || key != ep.PoolKey() {
+			t.Error("wrong route")
+		}
+	})
+	defer SetAccountDialFailureHandler(nil)
+	cfg := AccountConfig(endpoint, "", 7, 3)
+	cfg.Policy = &policy
+	dial := func(ctx context.Context, c Config) {
+		t.Helper()
+		if conn, err := c.DialContext(ctx, "tcp", "www.icloud.com:443"); err == nil {
+			conn.Close()
+			t.Fatal("expected dial failure")
+		}
+	}
+	ctx := context.Background()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	dial(canceled, cfg)
+	dial(ctx, cfg.ForProbe())
+	blocked := cfg
+	blocked.Policy = &Policy{}
+	dial(ctx, blocked)
+	chained := cfg
+	chained.Upstream = endpoint
+	dial(ctx, chained)
+	if calls != 0 {
+		t.Fatalf("unexpected reports: %d", calls)
+	}
+	dial(ctx, cfg)
+	if calls != 1 {
+		t.Fatalf("reports: %d", calls)
 	}
 }

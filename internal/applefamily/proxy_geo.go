@@ -388,6 +388,7 @@ func (s *Service) ProbeProxyEgressProfile(ctx context.Context, account domain.Ac
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	proxy = proxy.ForProbe()
 	startGen := s.proxyGeoGeneration(account.ID)
 	persistRevision, persistCandidate := s.proxyGeoPersistenceRevision(account, proxy)
 	probeCtx, cancel := context.WithTimeout(ctx, proxyGeoProbeTimeout)

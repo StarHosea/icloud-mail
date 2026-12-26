@@ -383,6 +383,17 @@ class KeepAliveTest(unittest.TestCase):
 
 
 class StoreConnectionIsolationTest(unittest.TestCase):
+    def test_proxy_dial_errors_are_distinct_from_direct_errors(self):
+        proxies = [("http", "proxy.example.com", 8080, "", "")]
+        with mock.patch.object(socket, "create_connection", side_effect=ConnectionRefusedError):
+            with self.assertRaisesRegex(store_http.StoreTransportError, "proxy_dial_failed"):
+                store_http._dial_tcp_via_proxies("example.com", 443, proxies, 1)
+            with self.assertRaisesRegex(store_http.StoreTransportError, "store_dial_failed"):
+                store_http._dial_tcp_via_proxies("example.com", 443, [], 1)
+        with mock.patch.object(socket, "create_connection", side_effect=socket.timeout):
+            with self.assertRaisesRegex(store_http.StoreTimeoutError, "proxy_dial_timeout"):
+                store_http._dial_tcp_via_proxies("example.com", 443, proxies, 1)
+
     def test_anonymous_requests_do_not_reuse_store_connection(self):
         accepted = []
         accepted_lock = threading.Lock()

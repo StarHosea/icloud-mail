@@ -425,7 +425,6 @@ func run() error {
 		return nil
 	})
 	autoManager.SetWarmupProvider(familyService)
-	go familyService.RunProxyEgressProbeLoop(workerContext, 6*time.Hour)
 	restoreBreakerCtx, restoreBreakerCancel := context.WithTimeout(workerContext, 10*time.Second)
 	if restoredBreakers, restoreErr := familyService.RestoreEgressBreakerStates(restoreBreakerCtx); restoreErr != nil {
 		logger.Warn("启动期恢复持久化出口熔断状态失败", "err", restoreErr)
@@ -434,16 +433,19 @@ func run() error {
 	}
 	restoreBreakerCancel()
 	configureDeviceFirst(hmeService, familyService)
-	if cfg.DeviceRuntimeMode != "remote" {
-		if err := familyService.StartRuntime(workerContext); err != nil {
-			return fmt.Errorf("启动 Apple 设备运行服务: %w", err)
-		}
-	} else {
+	web.SetAppleFamilyService(familyService)
+	if cfg.DeviceRuntimeMode == "remote" {
 		web.SetAccountRuntimeEvictor(func(ctx context.Context, accountID int64) error {
 			return applefamily.EvictRemoteRuntimeAccount(ctx, cfg.DeviceRuntimeURL, cfg.DeviceRuntimeToken, accountID)
 		})
 	}
-	web.SetAppleFamilyService(familyService)
+	netproxy.SetAccountDialFailureHandler(web.ProxyFailureHandler(workerContext))
+	defer netproxy.SetAccountDialFailureHandler(nil)
+	if cfg.DeviceRuntimeMode != "remote" {
+		if err := familyService.StartRuntime(workerContext); err != nil {
+			return fmt.Errorf("启动 Apple 设备运行服务: %w", err)
+		}
+	}
 	web.SetDefaultEgressEvictor(func(ctx context.Context) {
 		appleClient.EvictAllTransports()
 		fetcher.EvictAllIdleConnections()

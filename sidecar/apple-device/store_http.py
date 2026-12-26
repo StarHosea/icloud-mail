@@ -599,6 +599,8 @@ def _dial_tcp_via_proxies(
                 raw_sock.close()
             except Exception:
                 pass
+        if proxy_specs:
+            raise StoreTimeoutError("proxy_dial_timeout") from exc
         if isinstance(exc, StoreTimeoutError):
             raise
         raise StoreTimeoutError("store_transport_timeout") from exc
@@ -617,6 +619,8 @@ def _dial_tcp_via_proxies(
                 pass
         if isinstance(exc, StoreTransportError):
             raise
+        if proxy_specs and isinstance(exc, OSError):
+            raise StoreTransportError("proxy_dial_failed") from exc
         raise StoreTransportError("store_dial_failed") from exc
 
 

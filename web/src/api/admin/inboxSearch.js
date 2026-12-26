@@ -76,7 +76,7 @@ export function buildInboxMessagesSearchQuery({
 }
 
 export async function searchAdminInboxMessages(options = {}) {
-  const data = await apiRequest(`/inbox/messages?${buildInboxMessagesSearchQuery(options)}`, { method: "GET", signal: options.signal });
+  const data = await apiRequest(`/inbox/messages?${buildInboxMessagesSearchQuery(options)}`, { method: "GET", signal: options.signal, timeoutMs: 65_000, bypassCache: true });
   const res = data?.data || data || {};
   const rawList = Array.isArray(res?.items) ? res.items : Array.isArray(res?.messages) ? res.messages : Array.isArray(res) ? res : [];
   const list = rawList.map(normalizeInboxSearchMessage);
@@ -113,7 +113,7 @@ export function buildAliasMessagesSortedQuery({
 }
 
 export function listAliasMessagesSorted(aliasId, options = {}) {
-  return apiRequest(`/aliases/${encodeURIComponent(aliasId)}/messages?${buildAliasMessagesSortedQuery(options)}`, { method: "GET", signal: options.signal });
+  return apiRequest(`/aliases/${encodeURIComponent(aliasId)}/messages?${buildAliasMessagesSortedQuery(options)}`, { method: "GET", signal: options.signal, timeoutMs: 65_000, bypassCache: true });
 }
 
 export function sortInboxMessagesClient(messages = [], { sort = "received_at", order = "desc" } = {}) {

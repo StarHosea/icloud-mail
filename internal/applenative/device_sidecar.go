@@ -40,13 +40,14 @@ type DeviceSidecarClient struct {
 
 // SidecarDeviceOptions describes one account; copies never mutate a pooled client.
 type SidecarDeviceOptions struct {
-	ProxyURL         string `json:"proxy_url,omitempty"`
-	UpstreamProxyURL string `json:"upstream_proxy_url,omitempty"`
-	UserAgent        string `json:"user_agent,omitempty"`
-	OSVersion        string `json:"os_version,omitempty"`
-	RequireProxy     bool   `json:"require_proxy,omitempty"`
-	IdentityVersion  int    `json:"identity_version,omitempty"`
-	MACAddress       []byte `json:"-"`
+	OnProxyDialFailure func() `json:"-"`
+	ProxyURL           string `json:"proxy_url,omitempty"`
+	UpstreamProxyURL   string `json:"upstream_proxy_url,omitempty"`
+	UserAgent          string `json:"user_agent,omitempty"`
+	OSVersion          string `json:"os_version,omitempty"`
+	RequireProxy       bool   `json:"require_proxy,omitempty"`
+	IdentityVersion    int    `json:"identity_version,omitempty"`
+	MACAddress         []byte `json:"-"`
 }
 
 type SidecarOperationTimeouts struct {
@@ -301,6 +302,14 @@ func (c *DeviceSidecarClient) doJSONLimited(ctx context.Context, method, path st
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(data, &failure) == nil {
+			if opts := c.deviceOptions; opts != nil && opts.OnProxyDialFailure != nil && opts.ProxyURL != "" && opts.UpstreamProxyURL == "" && ctx.Err() == nil {
+				switch failure.Error {
+				case "proxy_dial_failed", "proxy_dial_timeout", "proxy_connect_closed", "proxy_connect_rejected", "proxy_connect_header_too_large",
+					"unexpected_eof_during_tunnel_handshake", "socks5_method_rejected", "socks5_auth_required", "socks5_auth_failed",
+					"socks5_unsupported_method", "socks5_connect_rejected", "socks5_invalid_address_type":
+					opts.OnProxyDialFailure()
+				}
+			}
 			if failure.Error == "native_device_proxy_context_unsupported" {
 				return ErrSidecarProxyUnsupported
 			}

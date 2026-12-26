@@ -518,7 +518,7 @@ func (s *Service) accountProxy(account domain.Account) (netproxy.Config, error) 
 			return netproxy.Config{}, ErrAccountUnavailable
 		}
 	}
-	return netproxy.Config{Endpoint: endpoint, Upstream: upstream}, nil
+	return netproxy.AccountConfig(endpoint, upstream, ownerID, account.Proxy.Revision), nil
 }
 
 // resolveAccountEgress 解析账号出站代理；当严格独立代理策略生效时，强制要求账号

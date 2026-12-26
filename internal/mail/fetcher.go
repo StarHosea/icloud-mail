@@ -223,7 +223,7 @@ func (f *Fetcher) accountSettings(account domain.Account, settings fetchSettings
 			return settings, fmt.Errorf("decrypt IMAP upstream proxy: %w", err)
 		}
 	}
-	proxy := netproxy.Config{Endpoint: endpoint, Upstream: upstream}
+	proxy := netproxy.AccountConfig(endpoint, upstream, ownerID, account.Proxy.Revision)
 	if err := proxy.Validate(); err != nil {
 		return settings, fmt.Errorf("invalid account proxy settings: %w", err)
 	}

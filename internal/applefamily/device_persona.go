@@ -375,13 +375,14 @@ func (s *Service) accountSidecar(ctx context.Context, account domain.Account, id
 	}
 	hwProfile := applenative.ResolveDeviceHardwareProfile(identity)
 	return client.WithDeviceOptions(applenative.SidecarDeviceOptions{
-		ProxyURL:         proxy.Endpoint,
-		UpstreamProxyURL: proxy.Upstream,
-		UserAgent:        hwProfile.AKDUserAgent,
-		OSVersion:        hwProfile.OSVersion,
-		RequireProxy:     requireProxy,
-		IdentityVersion:  identity.IdentityVersion,
-		MACAddress:       mac,
+		OnProxyDialFailure: proxy.ReportDialFailure,
+		ProxyURL:           proxy.Endpoint,
+		UpstreamProxyURL:   proxy.Upstream,
+		UserAgent:          hwProfile.AKDUserAgent,
+		OSVersion:          hwProfile.OSVersion,
+		RequireProxy:       requireProxy,
+		IdentityVersion:    identity.IdentityVersion,
+		MACAddress:         mac,
 	}).
 		WithOperationTimeouts(applenative.SidecarOperationTimeouts{
 			ProvisionAPS: max(s.cfg.NativeTimeout, 150*time.Second),
