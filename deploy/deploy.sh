@@ -49,6 +49,22 @@ docker compose config -q
 
 # Build native API/PostgreSQL images; only the x86-only sidecar uses emulation.
 docker compose build --pull icloud-api postgres
+# The native build can briefly raise load on a shared host. Let it settle before
+# invoking the sidecar's resource guard instead of failing an otherwise ready update.
+for attempt in {1..40}; do
+    available_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    load_one=$(awk '{print $1}' /proc/loadavg)
+    if (( available_kib >= ${SIDECAR_MIN_MEM_KIB:-2097152} )) && \
+        awk -v cur="$load_one" -v lim="${SIDECAR_MAX_LOAD1:-8}" 'BEGIN {exit !(cur <= lim)}'; then
+        break
+    fi
+    if (( attempt == 40 )); then
+        printf 'Resources remained busy: MemAvailable=%s KiB, load1=%s.\n' "$available_kib" "$load_one" >&2
+        exit 1
+    fi
+    printf 'Waiting for sidecar build resources: MemAvailable=%s KiB, load1=%s.\n' "$available_kib" "$load_one"
+    sleep 15
+done
 DOCKER_DEFAULT_PLATFORM=linux/amd64 \
     bash scripts/stage-and-build-sidecar.sh --fetch --build --tag "icloud-mail-sidecar:$revision"
 
