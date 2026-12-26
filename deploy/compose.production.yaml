@@ -1,0 +1,30 @@
+# Used with compose.yaml and compose.sidecar.yaml. Images are local and tied to
+# the exact main commit; upstream :latest images are never substituted.
+services:
+  icloud-api:
+    image: icloud-mail-api:${ICLOUD_DEPLOY_REVISION:?Set ICLOUD_DEPLOY_REVISION to the source commit}
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BUILD_COMMIT: ${ICLOUD_DEPLOY_REVISION}
+    labels:
+      org.opencontainers.image.revision: ${ICLOUD_DEPLOY_REVISION}
+
+  postgres:
+    image: icloud-mail-postgres:${ICLOUD_DEPLOY_REVISION}
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: postgres-runtime
+
+  device-sidecar:
+    image: icloud-mail-sidecar:${ICLOUD_DEPLOY_REVISION}
+    platform: linux/amd64
+    pull_policy: never
+
+  apple-device-runtime:
+    image: icloud-mail-api:${ICLOUD_DEPLOY_REVISION}
+    pull_policy: never

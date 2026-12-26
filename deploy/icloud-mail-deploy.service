@@ -1,0 +1,18 @@
+[Unit]
+Description=Build and deploy icloud-mail main with the virtual device sidecar
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=muhaoxing
+Group=muhaoxing
+WorkingDirectory=/opt/icloud-mail/src
+ExecStart=/usr/local/bin/icloud-mail-deploy
+TimeoutStartSec=90min
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+

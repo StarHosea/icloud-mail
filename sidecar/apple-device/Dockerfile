@@ -1,4 +1,4 @@
-FROM golang:1.26-bookworm AS sap-builder
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS sap-builder
 
 WORKDIR /src
 COPY sap-helper/go.mod sap-helper/go.sum ./

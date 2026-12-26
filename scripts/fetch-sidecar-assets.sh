@@ -25,6 +25,7 @@ Options:
 Environment overrides:
   OPENBUBBLES_RELEASE_URL  Override OpenBubbles Linux x86_64 tar URL
   OPENBUBBLES_DART_URL     Override OpenBubbles frb_generated.dart URL
+  SIDECAR_FETCH_DOCKER_PLATFORM  Fetch helper platform (default: linux/amd64)
   HTTP_PROXY / HTTPS_PROXY Standard proxy variables respected by curl and Go/Docker
 EOF
 }
@@ -381,7 +382,7 @@ if [[ "$verify_only" != true ]]; then
                 fi
             done
             docker run --rm \
-                --platform=linux/amd64 \
+                --platform="${SIDECAR_FETCH_DOCKER_PLATFORM:-linux/amd64}" \
                 "${docker_env_args[@]}" \
                 -v "$sidecar_src_dir/sap-helper:/src:ro" \
                 -v "$dest_dir/sap-linux:/out/sap-linux" \

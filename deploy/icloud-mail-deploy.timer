@@ -1,0 +1,11 @@
+[Unit]
+Description=Check icloud-mail main for updates every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60s
+RandomizedDelaySec=10s
+Unit=icloud-mail-deploy.service
+
+[Install]
+WantedBy=timers.target
