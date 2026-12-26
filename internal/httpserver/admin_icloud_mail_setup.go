@@ -147,6 +147,9 @@ func (s *Server) logAdminUpstreamError(c *gin.Context, scope string, status int,
 		if diagnostic := applenative.DelegateDiagnosticCode(err); diagnostic != "" {
 			attrs = append(attrs, "diagnostic_code", diagnostic)
 		}
+		if detail := applenative.DelegateDiagnosticDetail(err); detail != "" {
+			attrs = append(attrs, "diagnostic_detail", detail)
+		}
 		if reason := applenative.DelegateUpstreamReason(err); reason != "" {
 			attrs = append(attrs, "upstream_reason", reason)
 		}

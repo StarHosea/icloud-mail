@@ -3,6 +3,7 @@ package applefamily
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,56 @@ import (
 	"icloud-api/internal/hmesync"
 	"icloud-api/internal/store"
 )
+
+func TestLoginNativeDelegatesFreshOTPAcrossActivationFallbacks(t *testing.T) {
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"available":false,"reason":"nac_hardware_enc_unavailable"}`)
+	}))
+	defer sidecar.Close()
+	svc, repo, _ := newTestDeviceService(t, applenative.NewDeviceSidecarClient(sidecar.URL, "", nil, time.Second))
+	account := domain.Account{ID: 42, Email: "user@example.com", AppleLoginID: "user@example.com"}
+	repo.accounts[42] = account
+	minted, delegates := 0, 0
+	seen := map[string]bool{}
+	paths := map[string]bool{}
+	headers := func(context.Context) (map[string]string, error) {
+		minted++
+		return map[string]string{"X-Apple-I-MD": fmt.Sprintf("otp-%d", minted)}, nil
+	}
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		otp := r.Header.Get("X-Apple-I-MD")
+		if otp == "" || seen[otp] || r.Header.Get("X-Apple-MD") != otp {
+			t.Fatalf("%s reused an OTP or stale alias", r.URL.Path)
+		}
+		seen[otp], paths[r.URL.Path] = true, true
+		status, body := http.StatusUnauthorized, "unauthorized"
+		header := http.Header{}
+		switch r.URL.Path {
+		case "/setup/iosbuddy/loginDelegates":
+			delegates++
+			status, body = http.StatusOK, `<plist version="1.0"><dict><key>status</key><integer>1</integer></dict></plist>`
+			if delegates >= 3 {
+				body = `<plist version="1.0"><dict><key>dsid</key><string>123</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>test-mme</string></dict></dict></dict></dict></dict></plist>`
+			}
+		case "/setup/signin/v2/login":
+			status = http.StatusBadRequest
+			header.Set("X-Apple-Reason-Code", "3005")
+		}
+		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	client := applenative.NewGSAClient(transport, time.Second, headers)
+	ctx := context.WithValue(t.Context(), nativeRegionContextKey{}, "global")
+	tokens, err := svc.loginNativeDelegates(ctx, account, &applenative.GSALogin{ADSID: "1", PET: "pet"}, transport,
+		map[string]string{"X-Apple-I-MD": "stale", "X-Apple-MD": "stale-alias"}, client)
+	if err != nil || tokens.MMEAuthToken != "test-mme" {
+		t.Fatalf("activation fallback failed: %v", err)
+	}
+	for _, path := range []string{"/setup/iosbuddy/loginDelegates", "/setup/update_account_ui", "/setup/signin/v2/login", "/setup/prefpane/loginDelegates"} {
+		if !paths[path] {
+			t.Fatalf("expected activation stage %s", path)
+		}
+	}
+}
 
 type finishTestRepo struct {
 	*fakeDeviceRepo

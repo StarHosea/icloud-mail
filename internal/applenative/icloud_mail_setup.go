@@ -208,6 +208,20 @@ func mergeFreshSetupHeaders(staticHeaders, freshHeaders map[string]string) map[s
 	return merged
 }
 
+func freshNativeRequestHeaders(ctx context.Context, headers map[string]string, source func(context.Context) (map[string]string, error)) (map[string]string, error) {
+	if source == nil {
+		return headers, nil
+	}
+	fresh, err := source(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(fresh) == 0 {
+		return nil, ErrAnisetteFailed
+	}
+	return mergeFreshSetupHeaders(headers, fresh), nil
+}
+
 func sanitizeRateLimitEndpointPath(rawPath string) string {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {

@@ -117,6 +117,7 @@ type DelegateV2Input struct {
 	Transport             http.RoundTripper
 	Timeout               time.Duration
 	Headers               map[string]string
+	HeaderSource          func(context.Context) (map[string]string, error)
 	Email                 string
 	AltDSID               string
 	PET                   string
@@ -393,6 +394,7 @@ type DelegateTokens struct {
 }
 
 type delegateAttemptState struct {
+	headers      map[string]string
 	origin       string
 	china        bool
 	nac          []byte
@@ -409,6 +411,7 @@ type delegateModeSpec struct {
 	forceHTTP1            bool
 	cookieJar             http.CookieJar
 	headers               map[string]string
+	headerSource          func(context.Context) (map[string]string, error)
 	email                 string
 	altDSID               string
 	pet                   string
@@ -497,8 +500,13 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 			}
 		}
 		china := strings.HasSuffix(origin, ".icloud.com.cn")
+		requestHeaders, err := freshNativeRequestHeaders(ctx, spec.headers, spec.headerSource)
+		if err != nil {
+			return DelegateTokens{}, err
+		}
 
 		req, secretBuf, err := spec.buildRequest(ctx, delegateAttemptState{
+			headers:      requestHeaders,
 			origin:       origin,
 			china:        china,
 			nac:          activeNAC,
@@ -594,7 +602,8 @@ func LoginDelegates(ctx context.Context, transport http.RoundTripper, timeout ti
 	return LoginDelegatesWithRegion(ctx, transport, timeout, "", headers, email, altDSID, pet)
 }
 
-func LoginDelegatesWithRegion(ctx context.Context, transport http.RoundTripper, timeout time.Duration, region string, headers map[string]string, email, altDSID, pet string) (DelegateTokens, error) {
+// The optional header source supplies a new Anisette OTP for every HTTP attempt.
+func LoginDelegatesWithRegion(ctx context.Context, transport http.RoundTripper, timeout time.Duration, region string, headers map[string]string, email, altDSID, pet string, headerSources ...func(context.Context) (map[string]string, error)) (DelegateTokens, error) {
 	if email == "" || altDSID == "" || pet == "" {
 		return DelegateTokens{}, &DelegateError{Code: "DELEGATE_CREDENTIALS_MISSING"}
 	}
@@ -611,17 +620,23 @@ func LoginDelegatesWithRegion(ctx context.Context, transport http.RoundTripper, 
 	if country == "" {
 		country = lookupFamilyHeader(headers, "X-MMe-Country")
 	}
+	var headerSource func(context.Context) (map[string]string, error)
+	if len(headerSources) > 0 {
+		headerSource = headerSources[0]
+	}
 	return loginDelegates(ctx, delegateModeSpec{
-		errPrefix: "delegate",
-		transport: transport,
-		timeout:   timeout,
-		headers:   headers,
-		email:     email,
-		altDSID:   altDSID,
-		pet:       pet,
-		region:    region,
-		country:   country,
+		errPrefix:    "delegate",
+		transport:    transport,
+		timeout:      timeout,
+		headers:      headers,
+		headerSource: headerSource,
+		email:        email,
+		altDSID:      altDSID,
+		pet:          pet,
+		region:       region,
+		country:      country,
 		buildRequest: func(ctx context.Context, st delegateAttemptState) (*http.Request, []byte, error) {
+			headers := st.headers
 			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, st.origin+"/setup/iosbuddy/loginDelegates", bytes.NewReader(payload))
 			if reqErr != nil {
 				return nil, nil, ErrUpstreamService
@@ -736,6 +751,7 @@ func ensureTermsAcceptedCookie(jar http.CookieJar, req *http.Request) {
 }
 
 func applyMacDelegateCommonHeaders(req *http.Request, input DelegateV2Input, st delegateAttemptState, altDSID, email, pet, clientInfoApp string, setLoggedInHeader bool) {
+	input.Headers = st.headers
 	applyNativeAnisetteAndDeviceHeaders(req, input.Headers, input.DeviceID, clientInfoApp, st.china)
 	req.Header.Set("Content-Type", "text/plist")
 	req.Header.Set("Accept-Encoding", "gzip")
@@ -768,6 +784,7 @@ func newMacDelegateModeSpec(errPrefix string, input DelegateV2Input, buildReques
 		forceHTTP1:            true,
 		cookieJar:             input.CookieJar,
 		headers:               input.Headers,
+		headerSource:          input.HeaderSource,
 		email:                 strings.TrimSpace(input.Email),
 		altDSID:               strings.TrimSpace(input.AltDSID),
 		pet:                   strings.TrimSpace(input.PET),

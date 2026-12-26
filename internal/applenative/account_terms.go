@@ -44,6 +44,7 @@ type NativeAccountTermsInput struct {
 	Transport       http.RoundTripper
 	Timeout         time.Duration
 	Headers         map[string]string
+	HeaderSource    func(context.Context) (map[string]string, error)
 	AppleID         string
 	ADSID           string
 	PET             string
@@ -419,12 +420,16 @@ func PrepareNativeAccountTerms(ctx context.Context, input NativeAccountTermsInpu
 		china := strings.HasSuffix(origin, ".icloud.com.cn")
 
 		resp, err := doNativeWithTransientRetry(ctx, client, true, func() (*http.Request, error) {
+			headers, hErr := freshNativeRequestHeaders(ctx, input.Headers, input.HeaderSource)
+			if hErr != nil {
+				return nil, hErr
+			}
 			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, origin+nativeUpdateAccountUIPath, strings.NewReader(emptyDictXMLPlist))
 			if reqErr != nil {
 				return nil, reqErr
 			}
-			applyNativeAnisetteAndDeviceHeaders(req, input.Headers, input.DeviceID, appleIDSettingsClientApp, china)
-			req.Header.Set("User-Agent", nativeMailUserAgent(input.Headers))
+			applyNativeAnisetteAndDeviceHeaders(req, headers, input.DeviceID, appleIDSettingsClientApp, china)
+			req.Header.Set("User-Agent", nativeMailUserAgent(headers))
 			req.Header.Set("Content-Type", "text/plist")
 			req.Header.Set("X-Apple-ADSID", adsid)
 			req.Header.Set("X-MMe-LoggedIn-AppleID", appleID)
@@ -438,7 +443,7 @@ func PrepareNativeAccountTerms(ctx context.Context, input NativeAccountTermsInpu
 		})
 		if err != nil {
 			if errors.Is(err, errNativeRequestBuild) {
-				return nil, ErrUpstreamService
+				return nil, err
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -585,10 +590,14 @@ func AcceptNativeAccountTerms(ctx context.Context, plan *NativeAccountTermsPlan,
 		return NativeAccountTermsResult{}, ErrUpstreamService
 	}
 	china := strings.HasSuffix(origin, ".icloud.com.cn")
-	applyNativeAnisetteAndDeviceHeaders(req, input.Headers, input.DeviceID, appleIDSettingsClientApp, china)
+	headers, err := freshNativeRequestHeaders(ctx, input.Headers, input.HeaderSource)
+	if err != nil {
+		return NativeAccountTermsResult{}, err
+	}
+	applyNativeAnisetteAndDeviceHeaders(req, headers, input.DeviceID, appleIDSettingsClientApp, china)
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Referer", origin+nativeUpdateAccountUIPath)
-	req.Header.Set("User-Agent", nativeMailUserAgent(input.Headers))
+	req.Header.Set("User-Agent", nativeMailUserAgent(headers))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("X-Apple-I-Current-Application", appleIDSettingsCurrentApp)
 	if adsid := strings.TrimSpace(input.ADSID); adsid != "" {

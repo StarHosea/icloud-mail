@@ -104,7 +104,7 @@ func doNativeWithTransientRetry(ctx context.Context, client *http.Client, idempo
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := buildReq()
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errNativeRequestBuild, err)
+			return nil, fmt.Errorf("%w: %w", errNativeRequestBuild, err)
 		}
 		enteredTransport := false
 		wroteHeaders := false

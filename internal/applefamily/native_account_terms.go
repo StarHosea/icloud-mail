@@ -253,7 +253,7 @@ func (s *Service) loginNativeDelegates(ctx context.Context, account domain.Accou
 	pet := strings.TrimSpace(state.PasswordEquivalentToken())
 	adsid := strings.TrimSpace(state.ADSID)
 	region := s.resolveAccountNativeRegion(ctx, account.ID)
-	delegate, err := applenative.LoginDelegatesWithRegion(ctx, transport, s.cfg.NativeTimeout, region, headers, appleID, adsid, pet)
+	delegate, err := applenative.LoginDelegatesWithRegion(ctx, transport, s.cfg.NativeTimeout, region, headers, appleID, adsid, pet, client.Headers)
 	if !errors.Is(err, applenative.ErrDelegateRejected) || pet == "" || adsid == "" || stopDelegateActivation(err) {
 		return delegate, err
 	}
@@ -1142,18 +1142,32 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 	} else if alignedDeviceID == "" {
 		alignedDeviceID = strings.TrimSpace(lookupHeader(headers, "X-Mme-Device-Id"))
 	}
+	if source := input.RefreshHeaders; source != nil {
+		input.RefreshHeaders = func(callCtx context.Context) (map[string]string, error) {
+			fresh, err := source(callCtx)
+			if err != nil || len(fresh) == 0 {
+				return fresh, err
+			}
+			fresh = maps.Clone(fresh)
+			if err := applyNACHeaders(fresh, accountNAC); err != nil {
+				return nil, err
+			}
+			return fresh, nil
+		}
+	}
 
 	termsInput := applenative.NativeAccountTermsInput{
-		Transport:   input.Transport,
-		Timeout:     s.cfg.NativeTimeout,
-		Headers:     headers,
-		AppleID:     appleID,
-		ADSID:       adsid,
-		PET:         pet,
-		FamilyToken: strings.TrimSpace(input.FamilyToken),
-		DeviceID:    alignedDeviceID,
-		APSToken:    apsToken,
-		Region:      strings.TrimSpace(input.Region),
+		HeaderSource: input.RefreshHeaders,
+		Transport:    input.Transport,
+		Timeout:      s.cfg.NativeTimeout,
+		Headers:      headers,
+		AppleID:      appleID,
+		ADSID:        adsid,
+		PET:          pet,
+		FamilyToken:  strings.TrimSpace(input.FamilyToken),
+		DeviceID:     alignedDeviceID,
+		APSToken:     apsToken,
+		Region:       strings.TrimSpace(input.Region),
 	}
 
 	var termsErr error
@@ -1292,7 +1306,7 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 	// Fast path for already-activated accounts that only needed terms acceptance:
 	// try lightweight iosbuddy LoginDelegates first without spending a second NAC signing pass.
 	if out.TermsAccepted {
-		if v1Tokens, v1Err := applenative.LoginDelegatesWithRegion(ctx, input.Transport, s.cfg.NativeTimeout, input.Region, activeHeaders, appleID, adsid, pet); v1Err == nil && v1Tokens.DSID != "" && v1Tokens.MMEAuthToken != "" {
+		if v1Tokens, v1Err := applenative.LoginDelegatesWithRegion(ctx, input.Transport, s.cfg.NativeTimeout, input.Region, activeHeaders, appleID, adsid, pet, input.RefreshHeaders); v1Err == nil && v1Tokens.DSID != "" && v1Tokens.MMEAuthToken != "" {
 			markTermsClean(&v1Tokens)
 			out.Tokens = v1Tokens
 			out.HasTokens = true
@@ -1354,6 +1368,7 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 		return att.Validation, nil
 	}
 	delegateInput := applenative.DelegateV2Input{
+		HeaderSource:          input.RefreshHeaders,
 		Transport:             input.Transport,
 		Timeout:               s.cfg.NativeTimeout,
 		Headers:               activeHeaders,
@@ -1390,7 +1405,7 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 					}
 				}
 			}
-			if v1Tokens, v1Err := applenative.LoginDelegatesWithRegion(ctx, input.Transport, s.cfg.NativeTimeout, input.Region, activeHeaders, appleID, adsid, pet); v1Err == nil && v1Tokens.DSID != "" && v1Tokens.MMEAuthToken != "" {
+			if v1Tokens, v1Err := applenative.LoginDelegatesWithRegion(ctx, input.Transport, s.cfg.NativeTimeout, input.Region, activeHeaders, appleID, adsid, pet, input.RefreshHeaders); v1Err == nil && v1Tokens.DSID != "" && v1Tokens.MMEAuthToken != "" {
 				markTermsClean(&v1Tokens)
 				out.Tokens = v1Tokens
 				out.HasTokens = true
@@ -1489,7 +1504,7 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 							}
 						}
 					}
-					if v1Tokens, v1Err := applenative.LoginDelegatesWithRegion(ctx, input.Transport, s.cfg.NativeTimeout, input.Region, activeHeaders, appleID, adsid, pet); v1Err == nil && v1Tokens.DSID != "" && v1Tokens.MMEAuthToken != "" {
+					if v1Tokens, v1Err := applenative.LoginDelegatesWithRegion(ctx, input.Transport, s.cfg.NativeTimeout, input.Region, activeHeaders, appleID, adsid, pet, input.RefreshHeaders); v1Err == nil && v1Tokens.DSID != "" && v1Tokens.MMEAuthToken != "" {
 						markTermsClean(&v1Tokens)
 						out.Tokens = v1Tokens
 						out.HasTokens = true
@@ -1532,7 +1547,7 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 			}
 		}
 	}
-	v1Tokens, v1Err := applenative.LoginDelegatesWithRegion(ctx, input.Transport, s.cfg.NativeTimeout, input.Region, activeHeaders, appleID, adsid, pet)
+	v1Tokens, v1Err := applenative.LoginDelegatesWithRegion(ctx, input.Transport, s.cfg.NativeTimeout, input.Region, activeHeaders, appleID, adsid, pet, input.RefreshHeaders)
 	if nacReason == "" {
 		nacReason = "nac_not_requested"
 	}
@@ -1949,7 +1964,7 @@ func (s *Service) bootstrapFirstICloudMailboxNatively(
 				if refreshRegion == "" {
 					refreshRegion = s.resolveAccountNativeRegion(ctx, account.ID)
 				}
-				refreshed, refreshErr := applenative.LoginDelegatesWithRegion(ctx, transport, s.cfg.NativeTimeout, refreshRegion, refreshHeaders, appleID, secrets.ADSID, pet)
+				refreshed, refreshErr := applenative.LoginDelegatesWithRegion(ctx, transport, s.cfg.NativeTimeout, refreshRegion, refreshHeaders, appleID, secrets.ADSID, pet, headerSource)
 				if refreshErr == nil && refreshed.DSID != "" && refreshed.MMEAuthToken != "" {
 					mailURLs := delegate.ServiceDataURLs
 					*delegate = refreshed
@@ -2106,7 +2121,7 @@ func (s *Service) bootstrapFirstICloudMailboxForNativeLogin(
 		if freshHeaders, hErr := client.Headers(ctx); hErr == nil && len(freshHeaders) > 0 {
 			reqHeaders = freshHeaders
 		}
-		delegate, retryErr = applenative.LoginDelegatesWithRegion(ctx, transport, s.cfg.NativeTimeout, region, reqHeaders, appleID, adsid, pet)
+		delegate, retryErr = applenative.LoginDelegatesWithRegion(ctx, transport, s.cfg.NativeTimeout, region, reqHeaders, appleID, adsid, pet, client.Headers)
 		if retryErr == nil {
 			break
 		}
