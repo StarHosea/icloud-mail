@@ -67,6 +67,11 @@ export function applyLoadedAccountToForm(account, form, proxy) {
     clearProxyUpstream: false,
   });
   Object.assign(proxy, {
+    enabled: account.proxy.enabled,
+    poolId: account.proxy.poolId || null,
+    exitIp: account.proxy.exitIp || "",
+    exitCountry: account.proxy.exitCountry || "",
+    exitCheckedAt: account.proxy.exitCheckedAt || null,
     configured: account.proxy.configured,
     upstreamConfigured: account.proxy.upstreamConfigured,
     endpointMasked: account.proxy.endpointMasked || "",

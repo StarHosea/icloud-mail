@@ -26,6 +26,24 @@
       />
     </div>
 
+    <div v-if="isEdit" class="proxy-assignment">
+      <div class="proxy-assignment__line">
+        <strong>{{ tt("当前分配", "Current assignment") }}</strong>
+        <el-tag size="small" :type="proxy.poolId ? 'success' : 'info'">
+          {{ !proxy.enabled ? tt("系统默认出口", "System default") : proxy.poolId ? tt(`代理池 #${proxy.poolId}`, `Pool #${proxy.poolId}`) : tt("手动代理", "Manual proxy") }}
+        </el-tag>
+        <span v-if="proxy.enabled && proxy.endpointMasked" class="proxy-egress-mono">{{ proxy.endpointMasked }}</span>
+      </div>
+      <p v-if="proxy.enabled" class="field-help">
+        {{ tt("最近出口 IP", "Last exit IP") }} · {{ proxy.exitCountry }} {{ proxy.exitIp || tt("暂无记录", "Unknown") }}
+        <span v-if="proxy.exitCheckedAt"> · {{ new Date(proxy.exitCheckedAt).toLocaleString() }}</span>
+      </p>
+      <p v-if="proxy.enabled" class="field-help">{{ proxy.upstreamConfigured
+        ? tt("已配置前置代理，不自动切换。", "An upstream proxy disables automatic switching.")
+        : proxy.poolId ? tt("池内代理连续两次连接失败后，会尝试切换到可用的空闲代理。", "After two failed checks, the system checks for a healthy spare.")
+        : tt("此代理未加入代理池。导入其他代理不会更改当前分配。", "This proxy is outside the pool. Importing other proxies keeps this assignment.") }}</p>
+    </div>
+
     <p v-if="!form.proxyEnabled" class="field-help" role="status">
       <template v-if="!isEdit && form.proxyMode === 'prefer'">{{ tt("自动分配空闲代理。代理池为空时使用系统默认出口，已全部占用时暂停创建。", "Assign a free proxy. An empty pool uses the system default. A full pool stops creation.") }}</template>
       <template v-else-if="!isEdit && form.proxyMode === 'auto'">{{ tt("只使用代理池。没有可用代理时停止创建，不会直连。", "Require an available proxy. No direct fallback.") }}</template>
@@ -46,7 +64,6 @@
           />
           <p v-if="proxy.configured" class="field-help">
             {{ tt("已保存代理地址；留空保留当前配置，输入新地址可覆盖。", "Proxy saved; leave blank to keep current URL or enter a new one to overwrite.") }}
-            <span v-if="proxy.endpointMasked" class="saved-proxy-value">{{ proxy.endpointMasked }}</span>
           </p>
           <p v-else class="field-help">
             {{ tt("启用代理时必填，例如 socks5://127.0.0.1:1080。", "Required when proxy is enabled, e.g. socks5://127.0.0.1:1080.") }}
@@ -274,6 +291,14 @@ const safeMatchDetail = computed(() => {
   border-radius: 16px;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
+.proxy-assignment__line {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.proxy-assignment .field-help { margin: 6px 0 0; }
 .proxy-card.is-focused-card {
   border-color: var(--primary);
   box-shadow: 0 0 0 2px var(--primary-soft);

@@ -131,6 +131,10 @@ const ACCOUNT_SCHEMA = {
       enabled: F.bool(false),
       configured: F.bool(false),
       upstreamConfigured: F.bool(false),
+      poolId: F.posIntOrNull(),
+      exitIp: F.trim(""),
+      exitCountry: F.upper(""),
+      exitCheckedAt: F.isoDate(null),
       endpointMasked: F.str(""),
       upstreamMasked: F.str(""),
     });

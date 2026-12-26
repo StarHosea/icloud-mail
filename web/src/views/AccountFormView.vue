@@ -83,7 +83,7 @@
           <summary class="legacy-settings-collapse__summary">
             {{ tt("高级收件方式、自定义类型与独立代理", "Mail Delivery Mode, Mailbox Type & Proxy") }}
             <span class="legacy-settings-collapse__meta">
-              {{ displayReceiveModeLabel }}{{ form.proxyEnabled ? tt(" · 已开启代理", " · Proxy On") : !isEdit && form.proxyMode !== "default" ? tt(" · 代理池", " · Proxy Pool") : tt(" · 默认出口", " · Default") }}
+              {{ displayReceiveModeLabel }}{{ form.proxyEnabled ? isEdit && proxy.poolId ? tt(` · 代理池 #${proxy.poolId}`, ` · Pool #${proxy.poolId}`) : tt(" · 手动代理", " · Manual proxy") : !isEdit && form.proxyMode !== "default" ? tt(" · 代理池", " · Proxy Pool") : tt(" · 默认出口", " · Default") }}
             </span>
           </summary>
 
@@ -416,7 +416,7 @@ async function loadAccount() {
   loading.value = true;
   loadError.value = null;
   try {
-    const { account } = await getAccount(accountId);
+    const { account } = await getAccount(accountId, { bypassCache: true });
     if (!loadGate.isCurrent(ticket, routeKey())) return;
     applyLoadedAccountToForm(account, form, proxy);
     storedEnabled.value = Boolean(account.enabled);

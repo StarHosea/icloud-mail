@@ -24,11 +24,15 @@ type adminAPIProxyInput struct {
 }
 
 type adminAPIProxyDTO struct {
-	Enabled            bool   `json:"enabled"`
-	Configured         bool   `json:"configured"`
-	UpstreamConfigured bool   `json:"upstream_configured"`
-	EndpointMasked     string `json:"endpoint_masked"`
-	UpstreamMasked     string `json:"upstream_masked"`
+	PoolID             int64      `json:"pool_id,omitempty"`
+	ExitIP             string     `json:"exit_ip,omitempty"`
+	ExitCountry        string     `json:"exit_country,omitempty"`
+	ExitCheckedAt      *time.Time `json:"exit_checked_at,omitempty"`
+	Enabled            bool       `json:"enabled"`
+	Configured         bool       `json:"configured"`
+	UpstreamConfigured bool       `json:"upstream_configured"`
+	EndpointMasked     string     `json:"endpoint_masked"`
+	UpstreamMasked     string     `json:"upstream_masked"`
 }
 
 type adminAPIProxyTestRequest struct {

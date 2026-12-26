@@ -61,6 +61,10 @@ func adminResourceRoutePolicy(method, route string) adminResourcePolicy {
 			if read || method == http.MethodPost {
 				return adminResourcePolicy{permissions: []string{adminPermissionManageAccount}, global: true}
 			}
+		case "/system/proxy-pool/check":
+			if method == http.MethodPost {
+				return adminResourcePolicy{permissions: []string{adminPermissionManageAccount}, global: true}
+			}
 		case "/system/proxy-pool/:id":
 			if method == http.MethodDelete {
 				return adminResourcePolicy{permissions: []string{adminPermissionManageAccount}, global: true}

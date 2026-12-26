@@ -48,6 +48,24 @@ func exerciseProxyPool(t *testing.T, s *Store) {
 		t.Fatalf("list: %v %v", items, err)
 	}
 	old := items[0]
+	if n, err := s.RecordManualPoolProbe(ctx, old.ID, true, "203.0.113.10", "HK"); err != nil || n != 0 {
+		t.Fatalf("record healthy: %v", err)
+	}
+	binding, err := s.AccountPoolBinding(ctx, old.AccountID, old.Revision)
+	if err != nil || binding.ID != old.ID || binding.ExitIP != "203.0.113.10" || binding.Country != "HK" || binding.ExitCheckedAt == nil {
+		t.Fatalf("missing binding: %+v %v", binding, err)
+	}
+	if _, err := s.RecordManualPoolProbe(ctx, items[2].ID, true, "203.0.113.11", "SG"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := s.ListProxyPool(ctx)
+	if err != nil || len(snapshot) != 3 || snapshot[2].ExitIP != "203.0.113.11" || snapshot[2].AccountID != 0 {
+		t.Fatalf("missing free proxy IP: %v", err)
+	}
+	if n, err := s.RecordManualPoolProbe(ctx, old.ID, true, "", ""); err != nil || n != 0 {
+		t.Fatal("unknown exit IP must not count as a failure")
+	}
+
 	for i, item := range items {
 		if raw, err := s.PoolProbeEndpoint(ctx, item.ID); err != nil || raw != input[i].Endpoint.URL().String() {
 			t.Fatalf("probe credentials %d: %v", i, err)
@@ -84,6 +102,10 @@ func exerciseProxyPool(t *testing.T, s *Store) {
 	}
 	if err = s.ReplaceFailedProxy(ctx, old, spare.ID); err != nil {
 		t.Fatal(err)
+	}
+	replacement, err := s.AccountPoolBinding(ctx, old.AccountID, old.Revision+1)
+	if err != nil || replacement.ID != spare.ID {
+		t.Fatal("stale assignment")
 	}
 	if _, err = create(3); !errors.Is(err, ErrProxyPoolEmpty) {
 		t.Fatalf("should not fall back on exhaustion: %v", err)

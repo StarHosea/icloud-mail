@@ -115,6 +115,7 @@ func (s *Server) registerAdminSystem(group *gin.RouterGroup) {
 	group.GET("/system/migrations", s.adminSystemMigrations)
 	group.GET("/system/proxy-pool", s.adminProxyPool)
 	group.POST("/system/proxy-pool", s.adminProxyPool)
+	group.POST("/system/proxy-pool/check", s.adminCheckProxyPool)
 	group.DELETE("/system/proxy-pool/:id", s.adminProxyPool)
 	group.GET("/system/metrics", s.adminSystemMetrics)
 	group.GET("/system/self-check", s.adminSystemSelfCheck)

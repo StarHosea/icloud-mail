@@ -37,8 +37,8 @@ func TestClearUnsupportedDeviceRiskStatesOnly(t *testing.T) {
 }
 
 func TestSchemaRevisionAppendsAccountRiskStates(t *testing.T) {
-	if got := ExpectedUnifiedSchemaRevision(); got != 41 || orderedSchemaRevisions[40].Slug != "proxy_pool" {
-		t.Fatalf("expected 41 schema revisions, got %d", got)
+	if got := ExpectedUnifiedSchemaRevision(); got != 42 || orderedSchemaRevisions[40].Slug != "proxy_pool" || orderedSchemaRevisions[41].Slug != "proxy_pool_exit_ip" {
+		t.Fatalf("expected 42 schema revisions, got %d", got)
 	}
 	if orderedSchemaRevisions[34].Slug != "system_settings" {
 		t.Fatalf("expected revision 35 to stay system_settings, got %q", orderedSchemaRevisions[34].Slug)

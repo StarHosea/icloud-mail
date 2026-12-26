@@ -15,14 +15,32 @@
         :placeholder="'user-session-001:password@proxy.example.com:10000\nuser-session-002:password@proxy.example.com:10000'" />
       <div class="pool-bar">
         <p>{{ tt("凭据加密保存。相同网关下的不同会话可分别分配。", "Credentials are encrypted. Separate sessions on one gateway can be assigned independently.") }}</p>
-        <el-button type="primary" :disabled="!entries.trim()" :loading="saving" @click="importEntries">{{ tt("导入代理", "Import") }}</el-button>
+        <el-button type="primary" :disabled="!entries.trim() || checking" :loading="saving" @click="importEntries">{{ tt("导入代理", "Import") }}</el-button>
       </div>
       <el-alert v-if="summary" :title="summary" :type="hasErrors ? 'warning' : 'success'" show-icon @close="summary = ''" />
     </div>
     <div class="lg-surface lg-crystal-panel pool-panel">
       <div class="pool-bar">
         <h2>{{ tt("代理分配", "Assignments") }} · {{ items.length }}</h2>
-        <el-button :loading="loading" @click="refresh">{{ tt("刷新", "Refresh") }}</el-button>
+        <div class="pool-actions">
+          <el-button :disabled="!items.length || saving" :loading="checking" type="primary" @click="checkAll">
+            {{ checking ? tt("检测中", "Checking") : tt("一键检测", "Check all") }}
+          </el-button>
+          <el-button :loading="loading && !checking" :disabled="starting" @click="refresh">{{ tt("刷新", "Refresh") }}</el-button>
+        </div>
+      </div>
+      <div class="pool-check" role="status" aria-live="polite">
+        <p v-if="!check.started_at">{{ tt("一键检测会检查所有页面的代理连通性和出口 IP，跳过停用或受风控保护的账号。", "Check all pages for connectivity and exit IPs. Disabled and protected accounts are skipped.") }}</p>
+        <template v-else>
+          <div class="pool-bar">
+            <strong>{{ checkTitle }}</strong>
+            <span v-if="!check.queued">
+              {{ tt(`可连接 ${check.online} · 连接失败 ${check.failed} · 跳过 ${check.skipped}`, `Online ${check.online} · Failed ${check.failed} · Skipped ${check.skipped}`) }}
+            </span>
+          </div>
+          <el-progress v-if="check.running" :percentage="percent" :indeterminate="check.queued" :show-text="false" />
+          <p v-if="check.no_ip">{{ tt(`其中 ${check.no_ip} 条可连接，但未获取到出口 IP。`, `Exit IP unavailable for ${check.no_ip} reachable proxies.`) }}</p>
+        </template>
       </div>
       <div class="pool-bar">
         <el-radio-group v-model="filter" size="small" @change="page = 1">
@@ -38,7 +56,10 @@
           <template #default="{row}">{{ row.account || tt("未分配", "Unassigned") }}</template>
         </el-table-column>
         <el-table-column :label="tt('出口 IP', 'Exit IP')" min-width="150">
-          <template #default="{row}">{{ row.country }} {{ row.exit_ip || '—' }}</template>
+          <template #default="{row}">
+            {{ row.country }} {{ row.exit_ip || (row.exit_checked_at && !row.failures ? tt("未获取", "Unavailable") : "—") }}
+            <small v-if="row.exit_checked_at && row.exit_ip">{{ new Date(row.exit_checked_at).toLocaleString() }}</small>
+          </template>
         </el-table-column>
         <el-table-column :label="tt('连通性', 'Connection')" min-width="122">
           <template #default="{row}">
@@ -53,7 +74,7 @@
           </template>
         </el-table-column>
         <el-table-column :label="tt('操作', 'Actions')" width="85">
-          <template #default="{row}"><el-button link type="danger" :disabled="!!row.account_id || saving" @click="remove(row)">{{ tt("移除", "Remove") }}</el-button></template>
+          <template #default="{row}"><el-button link type="danger" :disabled="!!row.account_id || saving || checking" @click="remove(row)">{{ tt("移除", "Remove") }}</el-button></template>
         </el-table-column>
       </el-table>
       <el-pagination v-if="visible.length > 25" v-model:current-page="page" :page-size="25" :total="visible.length" layout="prev, pager, next" />
@@ -74,6 +95,17 @@ const protocol = ref("socks5"), entries = ref(""), items = ref([]);
 const filter = ref("all"), query = ref(""), page = ref(1);
 const loading = ref(false), saving = ref(false), error = ref(""), summary = ref(""), hasErrors = ref(false);
 const path = "/system/proxy-pool";
+const check = ref({}), starting = ref(false);
+const checking = computed(() => starting.value || !!check.value.running);
+const done = computed(() => check.value.online + check.value.failed + check.value.skipped);
+const percent = computed(() => check.value.total ? Math.round(100 * done.value / check.value.total) : 0);
+const checkTitle = computed(() => {
+  const c = check.value;
+  if (c.queued) return tt("已排队，等待巡检结束", "Queued for the next check");
+  if (c.interrupted) return tt("检测中断，请重试", "Check interrupted. Please retry.");
+  if (c.running) return tt(`全池检测中 · ${done.value}/${c.total}`, `Checking all · ${done.value}/${c.total}`);
+  return tt("上次全池检测", "Last full check") + " · " + new Date(c.finished_at).toLocaleString();
+});
 const filters = computed(() => [
   ["all", tt("全部", "All")], ["free", tt("空闲", "Free")],
   ["bound", tt("已关联", "Assigned")], ["risk", tt("需关注", "Attention")],
@@ -102,18 +134,40 @@ function riskLabel(row) {
   if (row.risk) return labels[row.risk] || row.risk;
   return flagged(row) ? tt("地区不匹配", "Region mismatch") : tt("无已知风险", "No known risk");
 }
-let generation = 0, timer;
+let generation = 0, timer, disposed = false;
+function scheduleRefresh() {
+  clearTimeout(timer);
+  if (!disposed) timer = setTimeout(() => {
+    if (!document.hidden && !saving.value && !starting.value && !loading.value) refresh();
+    else scheduleRefresh();
+  }, checking.value ? 2000 : 30000);
+}
+async function checkAll() {
+  if (checking.value || saving.value || !items.value.length) return;
+  starting.value = true;
+  generation++;
+  loading.value = false;
+  error.value = "";
+  try {
+    const res = await apiRequest(path + "/check", { method: "POST", csrfToken: auth.state.csrfToken, body: {} });
+    check.value = (res?.data || res).check;
+    await refresh();
+  } catch (e) { error.value = e.message; }
+  finally { starting.value = false; scheduleRefresh(); }
+}
 async function refresh() {
   const current = ++generation;
   loading.value = true;
   try {
     const res = await apiRequest(path, { method: "GET", bypassCache: true });
     if (current !== generation) return;
-    items.value = (res?.data || res).items || [];
+    const data = res?.data || res;
+    items.value = data.items || [];
+    check.value = data.check || {};
     page.value = Math.min(page.value, Math.max(1, Math.ceil(visible.value.length/25)));
     error.value = "";
   } catch (e) { if (current === generation) error.value = e.message; }
-  finally { if (current === generation) loading.value = false; }
+  finally { if (current === generation) { loading.value = false; scheduleRefresh(); } }
 }
 async function importEntries() {
   saving.value = true;
@@ -138,12 +192,14 @@ async function remove(row) {
   } catch (e) { error.value = e.message; }
   finally { saving.value = false; }
 }
-onMounted(() => { refresh(); timer = setInterval(() => { if (!document.hidden && !saving.value && !loading.value) refresh(); }, 30000); });
-onUnmounted(() => { generation++; clearInterval(timer); });
+onMounted(refresh);
+onUnmounted(() => { disposed = true; generation++; clearTimeout(timer); });
 </script>
 <style scoped>
 .pool-panel { display:grid; gap:16px; padding:clamp(16px, 2vw, 28px); border-radius:20px; grid-template-columns:minmax(0,1fr); }
 .pool-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.pool-actions { display:flex; align-items:center; }
+.pool-check { display:grid; gap:8px; font-size:13px; }
 .pool-bar h2 { font-size:18px; margin:0; }
 .pool-panel p, .pool-panel small { color:var(--el-text-color-secondary); font-size:13px; line-height:1.65; margin:4px 0 0; }
 .pool-panel small { display:block; font-size:11px; }

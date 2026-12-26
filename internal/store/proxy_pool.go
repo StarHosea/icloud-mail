@@ -29,25 +29,34 @@ func (s *Store) migrateProxyPool(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+func (s *Store) migrateProxyPoolExitIP(ctx context.Context, tx *sql.Tx) error {
+	_, err := s.txExecContext(ctx, tx, `ALTER TABLE proxy_pool
+      ADD COLUMN IF NOT EXISTS exit_ip TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS country_code TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS exit_checked_at TIMESTAMPTZ`)
+	return err
+}
+
 type ProxyPoolInput struct {
 	Endpoint    netproxy.Endpoint
 	Fingerprint string
 }
 
 type ProxyPoolItem struct {
-	ID        int64      `json:"id"`
-	Address   string     `json:"address"`
-	AccountID int64      `json:"account_id"`
-	Account   string     `json:"account"`
-	Revision  int64      `json:"-"`
-	ExitIP    string     `json:"exit_ip"`
-	Country   string     `json:"country"`
-	GeoStatus string     `json:"geo_status"`
-	Failures  int        `json:"failures"`
-	CheckedAt *time.Time `json:"checked_at"`
-	Risk      string     `json:"risk"`
-	Until     *time.Time `json:"until"`
-	Enabled   bool       `json:"-"`
+	ID            int64      `json:"id"`
+	Address       string     `json:"address"`
+	AccountID     int64      `json:"account_id"`
+	Account       string     `json:"account"`
+	Revision      int64      `json:"-"`
+	ExitIP        string     `json:"exit_ip"`
+	Country       string     `json:"country"`
+	GeoStatus     string     `json:"geo_status"`
+	ExitCheckedAt *time.Time `json:"exit_checked_at"`
+	Failures      int        `json:"failures"`
+	CheckedAt     *time.Time `json:"checked_at"`
+	Risk          string     `json:"risk"`
+	Until         *time.Time `json:"until"`
+	Enabled       bool       `json:"-"`
 }
 
 func (s *Store) proxyPoolKey(id int64, ct string) (string, error) {
@@ -135,7 +144,9 @@ const poolCircuit = ` FROM egress_breaker_states b WHERE b.open_until>NOW()
 
 func (s *Store) ListProxyPool(ctx context.Context) ([]ProxyPoolItem, error) {
 	rows, err := s.queryContext(ctx, `SELECT p.id,p.address,COALESCE(a.id,0),COALESCE(a.email,''),COALESCE(c.revision,0),
- COALESCE(g.exit_ip,''),COALESCE(g.country_code,''),COALESCE(g.match_status,''),
+ CASE WHEN g.probed_at IS NULL OR p.exit_checked_at>=g.probed_at THEN p.exit_ip ELSE g.exit_ip END,
+ CASE WHEN g.probed_at IS NULL OR p.exit_checked_at>=g.probed_at THEN p.country_code ELSE g.country_code END,
+ COALESCE(g.match_status,''),GREATEST(g.probed_at,p.exit_checked_at),
  p.failures,p.checked_at,COALESCE(r.state,b.reason,''),COALESCE(r.frozen_until,b.open_until),COALESCE(a.enabled,TRUE)
  FROM proxy_pool p LEFT JOIN account_proxy_configs c ON c.enabled AND c.pool_key=p.pool_key
  LEFT JOIN accounts a ON a.id=c.account_id
@@ -150,12 +161,25 @@ func (s *Store) ListProxyPool(ctx context.Context) ([]ProxyPoolItem, error) {
 	out := []ProxyPoolItem{}
 	for rows.Next() {
 		var p ProxyPoolItem
-		if err := rows.Scan(&p.ID, &p.Address, &p.AccountID, &p.Account, &p.Revision, &p.ExitIP, &p.Country, &p.GeoStatus, &p.Failures, &p.CheckedAt, &p.Risk, &p.Until, &p.Enabled); err != nil {
+		if err := rows.Scan(&p.ID, &p.Address, &p.AccountID, &p.Account, &p.Revision, &p.ExitIP, &p.Country, &p.GeoStatus, &p.ExitCheckedAt, &p.Failures, &p.CheckedAt, &p.Risk, &p.Until, &p.Enabled); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// AccountPoolBinding exposes only this account's assignment, never the list
+// of other subscribers or their credentials.
+func (s *Store) AccountPoolBinding(ctx context.Context, accountID, revision int64) (ProxyPoolItem, error) {
+	var p ProxyPoolItem
+	err := s.queryRowContext(ctx, `SELECT p.id,p.exit_ip,p.country_code,p.exit_checked_at
+      FROM account_proxy_configs c JOIN proxy_pool p ON p.pool_key=c.pool_key
+      WHERE c.account_id=? AND c.revision=? AND c.enabled`, accountID, revision).Scan(&p.ID, &p.ExitIP, &p.Country, &p.ExitCheckedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ProxyPoolItem{}, nil
+	}
+	return p, err
 }
 
 func (s *Store) DeleteFreeProxy(ctx context.Context, id int64) error {
@@ -195,6 +219,15 @@ func (s *Store) PoolProbeEndpoint(ctx context.Context, id int64) (string, error)
 func (s *Store) RecordPoolProbe(ctx context.Context, id int64, ok bool) (int, error) {
 	var failures int
 	err := s.queryRowContext(ctx, `UPDATE proxy_pool SET failures=CASE WHEN ? THEN 0 ELSE LEAST(2,failures+1) END, checked_at=NOW() WHERE id=? RETURNING failures`, ok, id).Scan(&failures)
+	return failures, err
+}
+
+// Manual tests update the IP observation independently of connectivity. A
+// failed geo lookup must not count as a connection failure or trigger failover.
+func (s *Store) RecordManualPoolProbe(ctx context.Context, id int64, ok bool, ip, country string) (int, error) {
+	var failures int
+	err := s.queryRowContext(ctx, `UPDATE proxy_pool SET failures=CASE WHEN ? THEN 0 ELSE LEAST(2,failures+1) END,
+        checked_at=NOW(),exit_ip=?,country_code=?,exit_checked_at=NOW() WHERE id=? RETURNING failures`, ok, ip, country, id).Scan(&failures)
 	return failures, err
 }
 

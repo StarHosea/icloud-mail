@@ -83,6 +83,7 @@ type Server struct {
 	pickupGateMu              sync.RWMutex
 	pickupGate                *pickupAdmissionGate
 
+	proxyPoolChecks         proxyPoolChecks
 	poolRefreshMu           sync.Mutex
 	poolRefresh             poolRefreshHealth
 	manualAliasMu           sync.Mutex

@@ -669,6 +669,20 @@ func (s *Server) adminAPIAccountDetailPage(
 			familyObserve = &observation
 		}
 	}
+	if account.Proxy != nil && account.Proxy.Enabled {
+		binding, err := s.store.AccountPoolBinding(ctx, id, account.Proxy.Revision)
+		if err != nil {
+			return adminAPIAccountDetailDTO{}, err
+		}
+		proxy := &accountDTO.Proxy
+		proxy.PoolID = binding.ID
+		if !proxy.UpstreamConfigured {
+			proxy.ExitIP, proxy.ExitCountry, proxy.ExitCheckedAt = binding.ExitIP, binding.Country, binding.ExitCheckedAt
+		}
+		if egressProfile != nil && (proxy.ExitCheckedAt == nil || egressProfile.ProbedAt.After(*proxy.ExitCheckedAt)) {
+			proxy.ExitIP, proxy.ExitCountry, proxy.ExitCheckedAt = egressProfile.ExitIP, egressProfile.CountryCode, &egressProfile.ProbedAt
+		}
+	}
 	transport, err := s.store.GetAccountMailTransport(ctx, id)
 	if err != nil {
 		return adminAPIAccountDetailDTO{}, err
