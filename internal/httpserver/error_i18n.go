@@ -41,6 +41,8 @@ var exactZhToEnErrors = map[string]string{
 type bilingualCodeFallback struct{ zh, en string }
 
 var codeFallbackMessages = map[string]bilingualCodeFallback{
+	"SYNC_UNAVAILABLE":          {"邮箱同步暂不可用，请稍后重试", "Mailbox sync is temporarily unavailable. Please retry shortly."},
+	"DATABASE_UNAVAILABLE":      {"数据库暂不可用", "Database temporarily unavailable. Please retry shortly."},
 	"MEMBER_PURCHASE_FORBIDDEN": {"子号仅支持个人免费或家庭共享存储；如需管理付费订阅，请先将保存角色改为主号", "Member accounts support personal free or family shared storage only; change the saved role to primary to manage paid subscriptions"},
 	"INVALID_JSON":              {"JSON 请求体格式错误", "Invalid JSON request body"}, "INVALID_REQUEST": {"请求格式无效", "Invalid request"}, "VALIDATION_FAILED": {"请求参数校验未通过", "Request validation failed"}, "BAD_REQUEST": {"请求参数无效", "Bad request"},
 	"UNAUTHORIZED": {"未登录或认证已失效", "Authentication required"}, "AUTH_REQUIRED": {"请先登录管理后台", "Authentication required"}, "SESSION_EXPIRED": {"登录会话已过期，请重新登录", "Session expired, please sign in again"}, "INVALID_CREDENTIALS": {"用户名或密码不正确", "Invalid username or password"}, "CURRENT_PASSWORD_INVALID": {"当前密码不正确", "Current password is incorrect"},

@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"icloud-api/internal/domain"
+	"icloud-api/internal/mail"
 	"icloud-api/internal/secure"
 	"icloud-api/internal/store"
 )
@@ -158,41 +159,53 @@ func (s *Server) writeOTPHistoryIfReady(c *gin.Context, reqCtx otpRequestContext
 
 	records, err := s.store.ListAliasOTPsFiltered(c.Request.Context(), current.Alias.ID, current.Alias.Address, reqCtx.Filter)
 	if err != nil {
+		if errors.Is(err, mail.ErrLiveUnavailable) || errors.Is(err, mail.ErrLiveChanged) {
+			s.logger.Error("实时读取验证码失败", "alias_id", current.Alias.ID, "error", err, "request_id", requestID(c))
+			c.Header("Retry-After", "2")
+			s.writeAPIError(c, http.StatusServiceUnavailable, "SYNC_UNAVAILABLE", "本次按需取件尚未完成，请稍后刷新取件地址")
+			return true
+		}
 		s.logger.Error("读取验证码归档失败", "alias_id", current.Alias.ID, "error", err, "request_id", requestID(c))
 		s.writeAPIError(c, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "数据库暂不可用")
 		return true
 	}
-	if len(records) == 0 && !final {
-		return false
-	}
-
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	// Freshness guard (Muse wave13 item 0-1): in latest-only mode the
-	// single record is presented as the current code. Never present a
-	// stale code as current: if the newest record exceeds OTPMaxAge,
-	// answer OTP_STALE with the newest record timestamp instead.
-	if (s.cfg.OTPReturnLatestOnly || reqCtx.ReturnLatest) && s.cfg.OTPMaxAge > 0 && len(records) > 0 {
-		newest := records[0]
-		if age := now.Sub(newest.Time.UTC()); age > s.cfg.OTPMaxAge {
-			if !final {
-				return false
-			}
-			s.writeAPIError(c, http.StatusNotFound, "OTP_STALE", "暂无新鲜验证码：最新一条验证码收到于 "+newest.Time.UTC().Format(time.RFC3339)+"，已超过有效时限，请触发新的验证码后再取")
-			return true
-		}
+	latest := s.cfg.OTPReturnLatestOnly || reqCtx.ReturnLatest
+	records = selectOTPRecords(records, latest, now, s.cfg.OTPMaxAge)
+	if !s.writeOTPResult(c, records, latest, final) {
+		return false
 	}
 	if touchErr := s.store.TouchAliasAccess(c.Request.Context(), current.Alias.ID, now); touchErr != nil {
 		s.logger.Warn("更新 API 最近访问时间失败", "alias_id", current.Alias.ID, "error", touchErr, "request_id", requestID(c))
 	}
-	picked := records
-	if (s.cfg.OTPReturnLatestOnly || reqCtx.ReturnLatest) && len(picked) > 1 {
-		picked = picked[:1]
-	}
-	s.store.RecordMailJourneyOTPPicked(current.Alias.ID, picked, now)
+	s.store.RecordMailJourneyOTPPicked(current.Alias.ID, records, now)
+	return true
+}
 
+// Only the latest endpoint presents a code as current. History retains expired entries.
+func selectOTPRecords(records []domain.OTPRecord, latest bool, now time.Time, maxAge time.Duration) []domain.OTPRecord {
+	if !latest || len(records) == 0 {
+		return records
+	}
+	if maxAge > 0 && now.Sub(records[0].Time) > maxAge {
+		return nil
+	}
+	return records[:1]
+}
+
+func (s *Server) writeOTPResult(c *gin.Context, records []domain.OTPRecord, latest, final bool) bool {
+	if len(records) == 0 {
+		if !final {
+			return false
+		}
+		if latest {
+			c.JSON(http.StatusOK, gin.H{"message": "无验证码"})
+			return true
+		}
+	}
 	location := s.cfg.Timezone
 	if location == nil {
 		location = time.Local
@@ -201,7 +214,7 @@ func (s *Server) writeOTPHistoryIfReady(c *gin.Context, reqCtx otpRequestContext
 	for _, record := range records {
 		result = append(result, otpResponse{OTP: record.OTP, Time: record.Time.In(location).Format(time.RFC3339)})
 	}
-	if (s.cfg.OTPReturnLatestOnly || reqCtx.ReturnLatest) && len(result) > 0 {
+	if latest {
 		c.JSON(http.StatusOK, result[0])
 		return true
 	}
