@@ -1,0 +1,94 @@
+name: Deploy production
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: icloud-mail-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy verified main to production
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 95
+    env:
+      DEPLOY_REVISION: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEPLOY_HOST: ${{ vars.ICLOUD_DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.ICLOUD_DEPLOY_USER }}
+      DEPLOY_URL: ${{ vars.ICLOUD_DEPLOY_URL }}
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_REVISION }}
+
+      - name: Skip superseded commits
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$DEPLOY_REVISION" == "$tip" ]]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$DEPLOY_REVISION&status=success" --jq '.total_count')
+            test "$passed" -gt 0 || { echo 'CI must pass for this commit before deployment.' >&2; exit 1; }
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping superseded commit $DEPLOY_REVISION; main is $tip."
+          fi
+
+      - name: Configure the production SSH connection
+        if: steps.revision.outputs.current == 'true'
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.ICLOUD_DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.ICLOUD_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_HOST"
+          test -n "$DEPLOY_USER"
+          test -n "$DEPLOY_SSH_KEY"
+          test -n "$DEPLOY_KNOWN_HOSTS"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/icloud-deploy-ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$RUNNER_TEMP/icloud-deploy-ssh/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/icloud-deploy-ssh/known_hosts"
+
+      - name: Deploy with backup and verify the running revision
+        if: steps.revision.outputs.current == 'true'
+        run: |
+          set -euo pipefail
+          ssh -i "$RUNNER_TEMP/icloud-deploy-ssh/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/icloud-deploy-ssh/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s -- '$DEPLOY_REVISION'" < deploy/deploy-from-ci.sh
+
+      - name: Check public health
+        if: steps.revision.outputs.current == 'true'
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 5 --retry-delay 3 \
+            --max-time 20 "${DEPLOY_URL%/}/healthz" | \
+            python3 -c 'import json,sys; assert json.load(sys.stdin).get("status") == "ok"'
+          echo "Deployed $DEPLOY_REVISION successfully." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary SSH credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/icloud-deploy-ssh"

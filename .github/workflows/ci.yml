@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -70,7 +71,8 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Run unit tests
-        run: node --test web/src/utils/*.test.js
+        working-directory: web
+        run: node --test src/utils/*.test.js
 
       - name: Build production bundle
         working-directory: web
