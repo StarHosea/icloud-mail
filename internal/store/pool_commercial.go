@@ -145,6 +145,7 @@ func (s *Store) migratePoolCommercial(ctx context.Context, tx *sql.Tx) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS pool_webhook_due_idx ON pool_webhook_deliveries(status, next_retry_at, id)`,
 		`CREATE INDEX IF NOT EXISTS pool_webhook_client_created_idx ON pool_webhook_deliveries(client_id, created_at DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS pool_webhook_pending_client_idx ON pool_webhook_deliveries(client_id) WHERE status IN ('pending', 'sending')`,
 		`CREATE TABLE IF NOT EXISTS pool_client_daily_stats (
 			client_id TEXT NOT NULL REFERENCES pool_clients(id) ON DELETE CASCADE,
 			day_utc TEXT NOT NULL,
