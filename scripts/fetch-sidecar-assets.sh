@@ -381,14 +381,20 @@ if [[ "$verify_only" != true ]]; then
                     docker_env_args+=(-e "$env_k=${!env_k}")
                 fi
             done
+            # Compile on the selected build platform, but run an amd64 helper so
+            # Unicorn selects the x86_64 artifact required by the sidecar image.
+            # Match the caller UID to keep bind-mounted cache files accessible.
             docker run --rm \
                 --platform="${SIDECAR_FETCH_DOCKER_PLATFORM:-linux/amd64}" \
+                --user "$(id -u):$(id -g)" \
+                -e HOME=/tmp -e GOPATH=/tmp/go \
                 "${docker_env_args[@]}" \
                 -v "$sidecar_src_dir/sap-helper:/src:ro" \
                 -v "$dest_dir/sap-linux:/out/sap-linux" \
                 -w /src \
                 "$go_image" \
-                go run ./cmd/fetch-assets "${docker_flags[@]}" >/dev/null
+                sh -c 'GOOS=linux GOARCH=amd64 go build -o /tmp/sidecar-fetch-assets ./cmd/fetch-assets && exec /tmp/sidecar-fetch-assets "$@"' \
+                sh "${docker_flags[@]}" >/dev/null
         fi
 
         chmod -R u+rwX,go+rX "$dest_dir/sap-linux"

@@ -41,4 +41,4 @@ sudo -u muhaoxing /usr/local/bin/icloud-mail-deploy --retry
 
 暂停自动部署：`sudo systemctl disable --now icloud-mail-deploy.timer`。部署脚本及 systemd 单元安装在仓库之外，后续修改它们需重新安装；应用、边车、Dockerfile 和 Compose 配置的主分支变更会自动生效。旧镜像保留供恢复使用，需按磁盘情况定期清理；不要执行 `docker compose down -v`。
 
-现有 HTTPS 配置：`/opt/1panel/www/conf.d/icloud2.conf`，证书续期沿用服务器现有机制。该站点只信任 Cloudflare 公布的网段恢复真实客户端地址，并覆写传入的 `X-Forwarded-For`。不要把边车端口暴露公网。真机 Mac OABS 硬件证明仍需自有真机导出，部署不包含凭据或账号。
+现有 HTTPS 配置：`/opt/1panel/www/conf.d/icloud2.conf`，对应仓库模板 `deploy/nginx-icloud2.conf`，证书续期沿用服务器现有机制。该站点只信任 Cloudflare 公布的网段恢复真实客户端地址，并覆写传入的 `X-Forwarded-For`。站点模板修改后需单独安装并检查、重新加载 OpenResty。不要把边车端口暴露公网。真机 Mac OABS 硬件证明仍需自有真机导出，部署不包含凭据或账号。
