@@ -211,7 +211,10 @@ func isDeferrableNativeMailboxBootstrapError(err error) bool {
 		errors.Is(err, ErrAccountUnavailable) {
 		return false
 	}
-	if isSetupRateLimitedError(err) ||
+	// Web verification for mailbox setup is independent of the native
+	// delegate. Only defer this after all fatal session and account checks.
+	if apple.IsWebVerificationSessionExpired(err) ||
+		isSetupRateLimitedError(err) ||
 		errors.Is(err, applenative.ErrRateLimited) ||
 		errors.Is(err, apple.ErrRateLimited) ||
 		errors.Is(err, applenative.ErrICloudMailUnavailable) ||
@@ -260,6 +263,8 @@ func formatDeferrableMailboxBootstrapWarning(err error, now time.Time) string {
 			return fmt.Sprintf("原生设备登录已完成，首个 @icloud.com 邮箱因 Apple 频率限制暂未自动开通（建议约 %d 秒后再试），请稍后在邮箱开通页一键完成", retrySec)
 		}
 		return "原生设备登录已完成，首个 @icloud.com 邮箱因 Apple 频率限制暂未自动开通，请稍后在邮箱开通页一键完成"
+	case apple.IsWebVerificationSessionExpired(err):
+		return "设备登录已保存。iCloud 网页验证已失效，请稍后在账号详情的「隐私邮箱与收件」中完成邮箱开通。"
 	case errors.Is(err, applenative.ErrNativeSetupBridgeRequired) || errors.Is(err, ErrICloudMailBridgeRequired):
 		return "原生设备登录已完成，首个 @icloud.com 邮箱需补充网页桥接开通，请稍后在邮箱开通页一键完成"
 	default:
@@ -445,9 +450,17 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (N
 	}
 	deferNativeMailboxBootstrap := func(stage string, mailErr error) {
 		retrySec := mailboxBootstrapRetryAfterSeconds(mailErr, s.now())
+		var upstream *apple.Error
+		var appleOp string
+		var appleStatus int
+		if errors.As(mailErr, &upstream) && upstream != nil {
+			appleOp, appleStatus = upstream.Op, upstream.StatusCode
+		}
 		slog.WarnContext(ctx, "apple_native_first_mailbox_bootstrap_deferred",
 			"account_id", account.ID,
 			"stage", stage,
+			"apple_op", appleOp,
+			"apple_status", appleStatus,
 			"error", mailErr.Error(),
 			"deferred", true,
 			"retry_after_seconds", retrySec)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -73,6 +74,16 @@ func cloneWebVerification(v *WebVerification) *WebVerification {
 	return &copy
 }
 
+const readTwoFactorOptions = "read two-factor options"
+
+// IsWebVerificationSessionExpired identifies rejection of the Web challenge
+// before a verification code is submitted or a mailbox is activated.
+func IsWebVerificationSessionExpired(err error) bool {
+	var upstream *Error
+	return errors.As(err, &upstream) && upstream != nil &&
+		upstream.Op == readTwoFactorOptions && upstream.Kind == ErrInvalidSession
+}
+
 func (op *operation) prepareWebVerification(ctx context.Context, signinBody []byte) error {
 	var initial *WebVerification
 	if len(signinBody) > 0 {
@@ -88,7 +99,7 @@ func (op *operation) prepareWebVerification(ctx context.Context, signinBody []by
 	headers.Set("Accept", "text/html,application/json")
 	headers.Del("Content-Type")
 	headers.Del("Origin")
-	r, err := op.request(ctx, "read two-factor options", http.MethodGet, op.endpoints.Auth, nil, headers)
+	r, err := op.request(ctx, readTwoFactorOptions, http.MethodGet, op.endpoints.Auth, nil, headers)
 	state.DiscoveryStatus = r.status
 	if err == nil && r.status == http.StatusOK {
 		parsed := decodeWebVerification(r.body)
@@ -100,9 +111,9 @@ func (op *operation) prepareWebVerification(ctx context.Context, signinBody []by
 	} else if err != nil && ctx.Err() != nil {
 		return err
 	} else if r.status == http.StatusTooManyRequests || r.status >= 500 {
-		return r.operationError("read two-factor options", ErrService, nil)
+		return r.operationError(readTwoFactorOptions, ErrService, nil)
 	} else if r.status == 401 || r.status == 403 || r.status == 419 {
-		return r.operationError("read two-factor options", ErrInvalidSession, nil)
+		return r.operationError(readTwoFactorOptions, ErrInvalidSession, nil)
 	}
 	if trustedDeviceVerification(ctx) && !smsVerification(ctx) {
 		state.Method, state.PhoneID, state.Sent = "device", 0, false

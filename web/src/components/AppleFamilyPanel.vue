@@ -379,6 +379,17 @@ watch(() => props.requestedTab, (req) => {
 }, { immediate: true });
 function closeDialog(done) { if (dialogLoading.value || codeRequestLoading.value) return; clearAuthSecrets(); dialogError.value = null; dialogStep.value = "login"; done(); }
 function cancelDialog() { if (dialogLoading.value || codeRequestLoading.value) return; clearAuthSecrets(); dialogError.value = null; dialogStep.value = "login"; dialogVisible.value = false; }
+function notifyNativeLoginResult(result, successMessage) {
+  if (!result.mailboxBootstrapWarning) {
+    ElMessage.success(successMessage);
+    return;
+  }
+  ElMessage.warning({
+    message: tt(result.mailboxBootstrapWarning, "Device sign-in saved. Finish setting up your @icloud.com mailbox later under Mail & Hide My Email."),
+    duration: 8000,
+    showClose: true,
+  });
+}
 async function submitNativeLogin() {
   if (dialogLoading.value || nativeLoginDisabled.value) return;
   const useSaved = Boolean(useSavedPasswordOnNativeLogin.value && nativeAuth.value?.hasSavedPassword && !password.value);
@@ -401,7 +412,7 @@ async function submitNativeLogin() {
         if (!valid()) return;
       }
       clearAuthSecrets(); dialogVisible.value = false; dialogStep.value = "login"; publishFamilyChange();
-      ElMessage.success(tt("原生设备会话已连接", "Trusted device session connected")); return;
+      notifyNativeLoginResult(result, tt("原生设备会话已连接", "Trusted device session connected")); return;
     }
     throw new Error(tt("登录状态未确认，请重试。", "Sign-in status unconfirmed; please retry."));
   } catch (error) {
@@ -446,7 +457,7 @@ async function submitNativeVerification() {
       if (!valid()) return;
     }
     clearAuthSecrets(); dialogVisible.value = false; dialogStep.value = "login"; publishFamilyChange();
-    ElMessage.success(tt("设备会话已完成验证", "Device session verified"));
+    notifyNativeLoginResult(result, tt("设备会话已完成验证", "Device session verified"));
   } catch (error) {
     if (valid()) dialogError.value = wrapAuthErr(error, { action: "verify", method: verificationMethod.value, localCodeEligible: Boolean(localCodeEligible.value || nativeAuth.value?.hasApsCredential), hasPhones: trustedPhones.value.length > 0 });
   } finally { verificationCode.value = ""; if (valid()) dialogLoading.value = false; }
