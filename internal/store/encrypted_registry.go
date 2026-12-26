@@ -179,6 +179,21 @@ var encryptedTableRegistry = []rotationTargetSpec{
 		domainID: "mail_receiver_access", domainLabel: "收件服务访问凭据",
 	},
 	{
+		target: "proxy_pool", table: "proxy_pool",
+		casFields: []encryptedRowField{rotationCipher},
+		pkColumn:  "id", pkIsInt: true, cipherColumn: "endpoint_ciphertext",
+		modernVersion: "apc2", legacyVersion: "v1", startupKind: "proxy_pool", startupID: "id",
+		rewrap: func(cipher *secure.Cipher, row EncryptedRotationRow, active bool) (string, error) {
+			id, err := resolvePositiveRowIntID(row.EntityID, 0, row.RowID)
+			if err != nil {
+				return "", err
+			}
+			plain, readErr := cipher.DecryptAccountProxyValue(id, "pool", row.Ciphertext)
+			return rewrapCiphertextValue(active, plain, readErr, func(value string) (string, error) { return cipher.EncryptAccountProxyValue(id, "pool", value) })
+		},
+		domainID: "proxy_endpoint_access", domainLabel: "代理连接凭据",
+	},
+	{
 		target: "account_proxy_configs:endpoint", table: "account_proxy_configs",
 		casFields: []encryptedRowField{rotationCipher},
 		pkColumn:  "account_id", pkIsInt: true, cipherColumn: "endpoint_ciphertext",

@@ -186,7 +186,8 @@ func (a Account) LoginID() string {
 // AccountProxyConfig contains encrypted proxy endpoints for one primary account.
 // An empty endpoint may be retained while the feature is disabled.
 type AccountProxyConfig struct {
-	AccountID          int64 `json:"-"`
+	PoolMode           string `json:"-"` // Create-only allocation request, never persisted.
+	AccountID          int64  `json:"-"`
 	Enabled            bool
 	EndpointCiphertext string
 	UpstreamCiphertext string

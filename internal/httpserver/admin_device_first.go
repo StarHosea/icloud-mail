@@ -502,6 +502,9 @@ func (s *Server) auditChallengeResolution(c *gin.Context, row store.AuthChalleng
 }
 
 func (s *Server) writeDeviceFirstError(c *gin.Context, err error) {
+	if writePoolConflict(c, err) {
+		return
+	}
 	if s.writeGSAAuthDiagnosticError(c, "device_first", err, "Apple 认证服务暂时不可用或拒绝了本次请求，请检查网络出口/代理后重试") {
 		return
 	}

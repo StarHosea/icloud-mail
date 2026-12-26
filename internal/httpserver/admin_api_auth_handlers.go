@@ -225,6 +225,8 @@ func (s *Server) adminAPIUpdateAccount(c *gin.Context) {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			writeAdminAPIError(c, http.StatusNotFound, "NOT_FOUND", "主号不存在")
+		case errors.Is(err, store.ErrProxyInUse):
+			writePoolConflict(c, err)
 		case errors.Is(err, store.ErrAutoLoginConfigChanged):
 			writeAdminAPIError(c, http.StatusConflict, "AUTO_LOGIN_CONFIG_CHANGED", "自动保活配置已变化，请刷新后重试")
 		case errors.Is(err, store.ErrAccountIdentityLocked):

@@ -16,6 +16,7 @@ import (
 )
 
 type adminAPIProxyInput struct {
+	PoolMode      string `json:"pool_mode"`
 	Enabled       bool   `json:"enabled"`
 	Endpoint      string `json:"endpoint"`
 	Upstream      string `json:"upstream"`
@@ -83,6 +84,12 @@ func (s *Server) decryptAccountProxyField(accountID int64, field, ciphertext str
 func (s *Server) prepareAccountProxy(input *adminAPIProxyInput, previous domain.Account) (*domain.AccountProxyConfig, string, error) {
 	if input == nil {
 		return nil, "", nil
+	}
+	if input.PoolMode != "" {
+		if previous.ID != 0 || input.Enabled || input.Endpoint != "" || input.Upstream != "" || input.ClearUpstream || (input.PoolMode != "auto" && input.PoolMode != "prefer") {
+			return nil, "自动分配仅适用于新账号，不能同时设置手动代理", nil
+		}
+		return &domain.AccountProxyConfig{PoolMode: input.PoolMode}, "", nil
 	}
 	config := domain.AccountProxyConfig{}
 	if previous.Proxy != nil {

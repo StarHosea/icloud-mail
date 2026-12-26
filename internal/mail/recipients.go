@@ -983,3 +983,67 @@ func hmeRouteHasConflictingAlias(
 	visible, validVisible := parseRecipientAddresses(header, weakRecipientHeaderFields, true)
 	return !validStrong || !validVisible || slices.ContainsFunc(strong, conflicts) || slices.ContainsFunc(visible, conflicts)
 }
+
+// iCloud can append HME after its final spam-filter stamp, below the original
+// message headers. Do not relax the generic Received boundary for forwarded
+// mail, other routing fields, or messages with conflicting delivery evidence.
+func nativeDeliveryHeader(raw []byte, parsed stdmail.Header, account domain.Account) stdmail.Header {
+	trusted := trustedDeliveryHeader(raw, parsed)
+	if domain.NormalizeReceiveMode(account.ReceiveMode) != domain.ReceiveModeNative ||
+		domain.NormalizeMailboxType(account.MailboxType) != domain.MailboxTypeICloud ||
+		hasAnyHeader(trusted, []string{icloudHMEHeaderField}) {
+		return trusted
+	}
+	route, present, valid := parseICloudHMERoute(parsed)
+	if !present || !valid || route.recipientRole != "to" {
+		return trusted
+	}
+	// Require Apple's physical envelope above the external hop, exactly one
+	// visible recipient and a unique route for that same address.
+	original := headerValues(trusted, "Original-Recipient")
+	if len(original) != 1 || len(headerValues(parsed, "Original-Recipient")) != 1 {
+		return trusted
+	}
+	addr, ok := normalizeRFC822RecipientValue("Original-Recipient", original[0])
+	if !ok || domain.NormalizeEmail(addr) != route.forwardAddress {
+		return trusted
+	}
+	if _, ok := iCloudDirectDeliveryTargets(account)[route.forwardAddress]; !ok {
+		return trusted
+	}
+	visible, ok := addressesFromHeaders(parsed, weakRecipientHeaderFields)
+	if !ok || len(visible) != 1 || visible[0] != route.privateAddress || !hasAnyHeader(parsed, []string{"To"}) {
+		return trusted
+	}
+	for _, field := range strongRecipientHeaderFields {
+		if len(headerValues(parsed, field)) != len(headerValues(trusted, field)) {
+			return trusted
+		}
+	}
+	fields := parseOrderedHeaderFields(raw)
+	n := len(fields)
+	if n < 6 || !strings.EqualFold(fields[n-1].name, icloudHMEHeaderField) || !strings.EqualFold(fields[n-2].name, "X-JNJ") || len(headerValues(parsed, "X-JNJ")) != 1 {
+		return trusted
+	}
+	// Only recognize the Apple inbound gateway shape, with its UUID stamp
+	// preceding the external Received hop. Never restore arbitrary late fields.
+	received := headerValues(parsed, "Received")
+	if len(received) < 2 || !isTrustedRelayReceived(received[0]) || !strings.Contains(strings.ToLower(received[0]), "-icloudmta-smtpin-") ||
+		!strings.Contains(strings.ToLower(received[0]), "-mailgateway-smtp-") {
+		return trusted
+	}
+	hops := 0
+	for _, field := range fields {
+		if strings.EqualFold(field.name, "Received") {
+			hops++
+		}
+		if hops >= 2 || isOriginContentHeader(field.name) {
+			break
+		}
+		if hops == 1 && strings.EqualFold(field.name, "X-Apple-UUID") && field.value != "" {
+			trusted[textproto.CanonicalMIMEHeaderKey(icloudHMEHeaderField)] = []string{fields[n-1].value}
+			break
+		}
+	}
+	return trusted
+}

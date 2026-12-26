@@ -54,15 +54,29 @@ func (s *Store) saveAccountProxyConfigTx(ctx context.Context, tx *sql.Tx, accoun
 	if err == nil && prior.Enabled == config.Enabled && prior.EndpointCiphertext == config.EndpointCiphertext && prior.UpstreamCiphertext == config.UpstreamCiphertext {
 		return nil
 	}
+	key := ""
+	if config.Enabled && s.rowCipher != nil {
+		key, err = s.proxyPoolKey(accountID, config.EndpointCiphertext)
+		if err != nil {
+			return err
+		}
+		var busy bool
+		if err = s.txQueryRowContext(ctx, tx, `SELECT EXISTS(SELECT 1 FROM proxy_pool p JOIN account_proxy_configs c ON c.pool_key=p.pool_key WHERE p.pool_key=? AND c.enabled AND c.account_id<>?)`, key, accountID).Scan(&busy); err != nil {
+			return err
+		}
+		if busy {
+			return ErrProxyInUse
+		}
+	}
 	_, err = s.txExecContext(ctx, tx, `INSERT INTO account_proxy_configs
-		(account_id, enabled, endpoint_ciphertext, upstream_ciphertext, revision, updated_at)
-		VALUES (?, ?, ?, ?, 1, ?)
-		ON CONFLICT(account_id) DO UPDATE SET enabled = excluded.enabled,
+		(account_id, enabled, endpoint_ciphertext, upstream_ciphertext, revision, updated_at, pool_key)
+		VALUES (?, ?, ?, ?, 1, ?, ?)
+		ON CONFLICT(account_id) DO UPDATE SET enabled = excluded.enabled, pool_key=excluded.pool_key,
 		endpoint_ciphertext = excluded.endpoint_ciphertext,
 		upstream_ciphertext = excluded.upstream_ciphertext,
 		revision = account_proxy_configs.revision + 1,
 		updated_at = excluded.updated_at`,
-		accountID, config.Enabled, config.EndpointCiphertext, config.UpstreamCiphertext, timestamp(s.now()))
+		accountID, config.Enabled, config.EndpointCiphertext, config.UpstreamCiphertext, timestamp(s.now()), key)
 	if err != nil {
 		return fmt.Errorf("save account proxy: %w", err)
 	}

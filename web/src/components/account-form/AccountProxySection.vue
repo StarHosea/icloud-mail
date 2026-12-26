@@ -10,7 +10,14 @@
         <h2 id="proxy-heading">{{ t("accountsSec.form.proxyTitle", {}, "独立出口代理") }}</h2>
         <p>{{ tt("支持 http、https、socks5；前置代理可选。", "Supports http, https, and socks5; upstream proxy is optional.") }}</p>
       </div>
+      <el-select v-if="!isEdit" v-model="form.proxyMode" style="max-width: 240px" :aria-label="tt('代理分配方式', 'Proxy assignment')" @change="form.proxyEnabled = $event === 'manual'">
+        <el-option value="prefer" :label="tt('优先使用代理池', 'Prefer proxy pool')" />
+        <el-option value="auto" :label="tt('自动选择代理 IP', 'Require a pool proxy')" />
+        <el-option value="manual" :label="tt('手动填写', 'Manual proxy')" />
+        <el-option value="default" :label="tt('使用系统默认出口', 'System default')" />
+      </el-select>
       <el-switch
+        v-else
         v-model="form.proxyEnabled"
         inline-prompt
         :active-text="tt('开启', 'On')"
@@ -20,7 +27,9 @@
     </div>
 
     <p v-if="!form.proxyEnabled" class="field-help" role="status">
-      {{ tt("代理已关闭，主号连接将直接访问邮件服务器。", "Proxy disabled; account connects directly to mail servers.") }}
+      <template v-if="!isEdit && form.proxyMode === 'prefer'">{{ tt("自动分配空闲代理。代理池为空时使用系统默认出口，已全部占用时暂停创建。", "Assign a free proxy. An empty pool uses the system default. A full pool stops creation.") }}</template>
+      <template v-else-if="!isEdit && form.proxyMode === 'auto'">{{ tt("只使用代理池。没有可用代理时停止创建，不会直连。", "Require an available proxy. No direct fallback.") }}</template>
+      <template v-else>{{ tt("使用系统默认代理，未配置时直连。", "Use the default proxy or connect directly if none is configured.") }}</template>
     </p>
 
     <template v-else>

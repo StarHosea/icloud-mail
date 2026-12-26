@@ -488,7 +488,7 @@ func (s *Store) compareAndSwapEncryptedRotationRowTx(ctx context.Context, tx *sq
 					return err
 				}
 			}
-		case "mail_receivers", "pending_alias_api_keys", "aliases":
+		case "mail_receivers", "pending_alias_api_keys", "aliases", "proxy_pool":
 			if row.EntityID != 0 && row.EntityID != pkInt {
 				return ErrKeyRotationInput
 			}

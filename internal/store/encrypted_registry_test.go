@@ -42,6 +42,8 @@ func rotationFixture(t *testing.T, name string, cipher *secure.Cipher, checkpoin
 		r.Ciphertext, err = cipher.EncryptAccountPassword(7, "password")
 	case "mail_receivers":
 		r.Ciphertext, err = cipher.EncryptReceiverPassword(7, "password")
+	case "proxy_pool":
+		r.Ciphertext, err = cipher.EncryptAccountProxyValue(7, "pool", "https://proxy.example:8080")
 	case "account_proxy_configs:endpoint", "account_proxy_configs:upstream":
 		_, field, _ := strings.Cut(name, ":")
 		r.Ciphertext, err = cipher.EncryptAccountProxyValue(7, field, "https://proxy.example")

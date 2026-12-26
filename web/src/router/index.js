@@ -72,6 +72,12 @@ export const routes = [
         },
       },
       {
+        path: "proxy-pool",
+        name: "proxy-pool",
+        component: () => import("../views/ProxyPoolView.vue"),
+        meta: { title: "代理池", titleEn: "Proxy Pool", subtitle: "管理代理分配、连通性与风控状态", subtitleEn: "Manage proxy assignments, connectivity and risk" },
+      },
+      {
         path: "accounts/new",
         name: "account-new",
         component: () => import("../views/AccountFormView.vue"),

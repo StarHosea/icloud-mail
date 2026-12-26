@@ -538,14 +538,13 @@ func accountEgressIdentity(config netproxy.Config) (EgressIdentity, error) {
 	if err != nil {
 		return EgressIdentity{}, ErrAccountUnavailable
 	}
-	// Endpoint.String includes protocol and address but excludes credentials.
-	identity := EgressIdentity{Endpoint: endpoint.String()}
+	identity := EgressIdentity{Endpoint: endpoint.RouteIdentity()}
 	if strings.TrimSpace(config.Upstream) != "" {
 		upstream, err := netproxy.Parse(config.Upstream)
 		if err != nil {
 			return EgressIdentity{}, ErrAccountUnavailable
 		}
-		identity.Chain = []string{upstream.String()}
+		identity.Chain = []string{upstream.RouteIdentity()}
 	}
 	return identity, nil
 }

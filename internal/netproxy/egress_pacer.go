@@ -57,13 +57,13 @@ func EgressRouteKey(cfg Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key := end.String()
+	key := end.RouteIdentity()
 	if cfg.Upstream != "" {
 		upstream, err := Parse(cfg.Upstream)
 		if err != nil {
 			return "", err
 		}
-		key += "|" + upstream.String()
+		key += "|" + upstream.RouteIdentity()
 	}
 	return key, nil
 }

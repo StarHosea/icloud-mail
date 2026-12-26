@@ -88,7 +88,13 @@ func (s *Store) CreateAccount(ctx context.Context, account domain.Account) (doma
 			return domain.Account{}, err
 		}
 	}
-	if account.Proxy != nil {
+	// Explicit manual settings win. Omitted settings prefer an available
+	// pool slot while preserving legacy behavior on installations without a pool.
+	if (account.Proxy != nil && account.Proxy.PoolMode != "") || (account.Proxy == nil && s.rowCipher != nil) {
+		if err := s.allocateProxyTx(ctx, tx, id, 0, account.Proxy == nil || account.Proxy.PoolMode == "prefer"); err != nil {
+			return domain.Account{}, err
+		}
+	} else if account.Proxy != nil {
 		if err := s.saveAccountProxyConfigTx(ctx, tx, id, *account.Proxy); err != nil {
 			return domain.Account{}, err
 		}

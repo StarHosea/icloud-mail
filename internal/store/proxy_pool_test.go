@@ -1,0 +1,118 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"icloud-api/internal/domain"
+	"icloud-api/internal/netproxy"
+	"icloud-api/internal/secure"
+)
+
+func exerciseProxyPool(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	cipher, err := secure.NewCipher(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ConfigureRowCipher(cipher)
+	input := []ProxyPoolInput{}
+	for i := range 3 {
+		ep, err := netproxy.ParsePoolEndpoint(fmt.Sprintf("u-session-%d:pass@proxy.example.com:8000", i), "socks5")
+		if err != nil {
+			t.Fatal(err)
+		}
+		input = append(input, ProxyPoolInput{ep, fmt.Sprintf("egress:test%d", i)})
+	}
+	if n, err := s.ImportProxyPool(ctx, append(input, input[0])); err != nil || n != 3 {
+		t.Fatalf("import: %d %v", n, err)
+	}
+	create := func(id int) (domain.Account, error) {
+		email := fmt.Sprintf("test%d@example.com", id)
+		return s.CreateAccount(ctx, domain.Account{Name: email, Email: email, Enabled: true, ReceiveMode: domain.ReceiveModeNone, MailboxType: domain.MailboxTypeICloud})
+	}
+	done := make(chan error, 2)
+	for i := range 2 {
+		go func() { _, err := create(i); done <- err }()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := s.ListProxyPool(ctx)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("list: %v %v", items, err)
+	}
+	old := items[0]
+	for i, item := range items {
+		if raw, err := s.PoolProbeEndpoint(ctx, item.ID); err != nil || raw != input[i].Endpoint.URL().String() {
+			t.Fatalf("probe credentials %d: %v", i, err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO account_risk_states(account_id,state) VALUES($1,'frozen_locked')`, old.AccountID); err != nil {
+		t.Fatal(err)
+	}
+
+	if old.AccountID == 0 || items[1].AccountID == 0 || old.AccountID == items[1].AccountID || items[2].AccountID != 0 {
+		t.Fatal("leases overlap")
+	}
+	if !errors.Is(s.DeleteFreeProxy(ctx, old.ID), ErrProxyInUse) {
+		t.Fatal("deleted an assigned proxy")
+	}
+	if _, err = s.RecordPoolProbe(ctx, old.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	spare := items[2]
+	if _, err = s.RecordPoolProbe(ctx, spare.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ReplaceFailedProxy(ctx, old, spare.ID); !errors.Is(err, ErrInvalidAccountProxy) {
+		t.Fatalf("one failure: %v", err)
+	}
+	if _, err = s.RecordPoolProbe(ctx, old.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ReplaceFailedProxy(ctx, old, spare.ID); !errors.Is(err, ErrInvalidAccountProxy) {
+		t.Fatalf("risk hold ignored: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM account_risk_states WHERE account_id=$1`, old.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ReplaceFailedProxy(ctx, old, spare.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = create(3); !errors.Is(err, ErrProxyPoolEmpty) {
+		t.Fatalf("should not fall back on exhaustion: %v", err)
+	}
+	a, err := s.GetAccount(ctx, old.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := cipher.DecryptAccountProxyValue(a.ID, "endpoint", a.Proxy.EndpointCiphertext)
+	if err != nil || raw != input[2].Endpoint.URL().String() || a.Proxy.Revision != old.Revision+1 {
+		t.Fatal("wrong replacement")
+	}
+	if _, err = s.RecordPoolProbe(ctx, old.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.ExecContext(ctx, `INSERT INTO egress_breaker_states(egress_key,state_json,open_until,updated_at)VALUES('egress:test0|acct:90','{"reason":"risk_lock_isolated"}',NOW()+interval '1 hour', NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = create(4); !errors.Is(err, ErrProxyPoolEmpty) {
+		t.Fatalf("leased isolated slot: %v", err)
+	}
+	items, err = s.ListProxyPool(ctx)
+	if err != nil || items[0].Risk != "risk_lock_isolated" {
+		t.Fatalf("missing risk: %v %v", items, err)
+	}
+	if err = s.DeleteAccount(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = create(5); err != nil {
+		t.Fatal(err)
+	}
+}

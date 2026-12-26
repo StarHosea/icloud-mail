@@ -1,0 +1,151 @@
+<template>
+  <section class="page-stack proxy-pool">
+    <div class="lg-surface lg-crystal-panel pool-panel">
+      <div class="pool-bar">
+        <div>
+          <h2>{{ tt("批量导入代理", "Import proxies") }}</h2>
+          <p>{{ tt("每行一个代理，最多 500 行。省略协议时使用所选协议，已写明的协议保持不变。", "One per line, up to 500. The selected protocol applies to entries without a prefix.") }}</p>
+        </div>
+        <el-select v-model="protocol" style="width: 150px" :aria-label="tt('默认协议', 'Default protocol')">
+          <el-option v-for="scheme in ['socks5', 'http', 'https']" :key="scheme" :label="scheme.toUpperCase()" :value="scheme" />
+        </el-select>
+      </div>
+      <el-input v-model="entries" type="textarea" :rows="4" autocomplete="off" :spellcheck="false"
+        :disabled="saving" :aria-label="tt('代理列表', 'Proxy list')"
+        :placeholder="'user-session-001:password@proxy.example.com:10000\nuser-session-002:password@proxy.example.com:10000'" />
+      <div class="pool-bar">
+        <p>{{ tt("凭据加密保存。相同网关下的不同会话可分别分配。", "Credentials are encrypted. Separate sessions on one gateway can be assigned independently.") }}</p>
+        <el-button type="primary" :disabled="!entries.trim()" :loading="saving" @click="importEntries">{{ tt("导入代理", "Import") }}</el-button>
+      </div>
+      <el-alert v-if="summary" :title="summary" :type="hasErrors ? 'warning' : 'success'" show-icon @close="summary = ''" />
+    </div>
+    <div class="lg-surface lg-crystal-panel pool-panel">
+      <div class="pool-bar">
+        <h2>{{ tt("代理分配", "Assignments") }} · {{ items.length }}</h2>
+        <el-button :loading="loading" @click="refresh">{{ tt("刷新", "Refresh") }}</el-button>
+      </div>
+      <div class="pool-bar">
+        <el-radio-group v-model="filter" size="small" @change="page = 1">
+          <el-radio-button v-for="[key,label] in filters" :key="key" :value="key">{{ label }} {{ count(key) }}</el-radio-button>
+        </el-radio-group>
+        <el-input v-model="query" clearable style="max-width:260px" :placeholder="tt('搜索账号、代理或出口 IP', 'Find account, proxy or exit IP')" @input="page = 1" />
+      </div>
+      <el-alert v-if="error" :title="error" type="error" show-icon @close="error = ''" />
+      <el-table :data="visible.slice((page-1)*25,page*25)" :empty-text="tt('没有符合条件的代理', 'No matching proxies')">
+        <el-table-column prop="id" label="#" width="68" />
+        <el-table-column prop="address" :label="tt('代理网关', 'Gateway')" min-width="220" show-overflow-tooltip />
+        <el-table-column :label="tt('关联账号', 'Account')" min-width="174" show-overflow-tooltip>
+          <template #default="{row}">{{ row.account || tt("未分配", "Unassigned") }}</template>
+        </el-table-column>
+        <el-table-column :label="tt('出口 IP', 'Exit IP')" min-width="150">
+          <template #default="{row}">{{ row.country }} {{ row.exit_ip || '—' }}</template>
+        </el-table-column>
+        <el-table-column :label="tt('连通性', 'Connection')" min-width="122">
+          <template #default="{row}">
+            <el-tag :type="row.failures ? 'danger' : row.checked_at ? 'success' : 'info'">{{ connection(row) }}</el-tag>
+            <small v-if="row.checked_at">{{ new Date(row.checked_at).toLocaleTimeString() }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column :label="tt('风控状态', 'Risk status')" min-width="160">
+          <template #default="{row}">
+            <el-tag :type="flagged(row) ? 'warning' : 'info'">{{ riskLabel(row) }}</el-tag>
+            <small v-if="row.until">{{ tt('至', 'Until') }} {{ new Date(row.until).toLocaleString() }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column :label="tt('操作', 'Actions')" width="85">
+          <template #default="{row}"><el-button link type="danger" :disabled="!!row.account_id || saving" @click="remove(row)">{{ tt("移除", "Remove") }}</el-button></template>
+        </el-table-column>
+      </el-table>
+      <el-pagination v-if="visible.length > 25" v-model:current-page="page" :page-size="25" :total="visible.length" layout="prev, pager, next" />
+      <p>{{ tt("已分配代理连续两次连接失败后，系统先验证空闲代理再切换。无可用代理时保留原配置。账号锁定、限流或风控暂停不会触发切换。", "After two connection failures the system verifies a spare before switching. Without a spare the original assignment remains. Account locks, rate limits and risk holds do not trigger a switch.") }}</p>
+    </div>
+  </section>
+</template>
+<script setup>
+import { computed, ref, onMounted, onUnmounted } from "vue";
+import { ElMessageBox } from "element-plus";
+import { apiRequest } from "../api/client.js";
+import { useAuth } from "../stores/auth.js";
+import { useI18n } from "../i18n/index.js";
+
+const { tt } = useI18n();
+const auth = useAuth();
+const protocol = ref("socks5"), entries = ref(""), items = ref([]);
+const filter = ref("all"), query = ref(""), page = ref(1);
+const loading = ref(false), saving = ref(false), error = ref(""), summary = ref(""), hasErrors = ref(false);
+const path = "/system/proxy-pool";
+const filters = computed(() => [
+  ["all", tt("全部", "All")], ["free", tt("空闲", "Free")],
+  ["bound", tt("已关联", "Assigned")], ["risk", tt("需关注", "Attention")],
+]);
+const flagged = row => row.risk || row.geo_status === "region_mismatch";
+function matches(row, key) {
+  if (key === "risk") return flagged(row) || row.failures;
+  if (key === "free") return !row.account_id && !row.risk && !row.failures;
+  return key === "all" || !!row.account_id;
+}
+const count = key => items.value.filter(row => matches(row,key)).length;
+const visible = computed(() => items.value.filter(row => matches(row,filter.value) &&
+  [row.address,row.account,row.exit_ip,row.id].join(" ").toLowerCase().includes(query.value.trim().toLowerCase())));
+function connection(row) {
+  if (row.failures >= 2) return tt("不可用", "Offline");
+  if (row.failures) return tt("等待复测", "Rechecking");
+  return row.checked_at ? tt("可连接", "Online") : tt("待检测", "Pending");
+}
+function riskLabel(row) {
+  const labels = {
+    risk_lock_isolated: tt("单号锁定", "Account lock"), frozen_locked: tt("账号冻结", "Frozen"),
+    risk_cascade: tt("出口熔断", "Risk hold"), network: tt("网络冷却", "Network cooldown"),
+    shared_rate_limit: tt("共享限流", "Shared rate limit"), rate_limited: tt("限流", "Rate limited"),
+    risk_isolated: tt("账号隔离", "Account isolated"),
+  };
+  if (row.risk) return labels[row.risk] || row.risk;
+  return flagged(row) ? tt("地区不匹配", "Region mismatch") : tt("无已知风险", "No known risk");
+}
+let generation = 0, timer;
+async function refresh() {
+  const current = ++generation;
+  loading.value = true;
+  try {
+    const res = await apiRequest(path, { method: "GET", bypassCache: true });
+    if (current !== generation) return;
+    items.value = (res?.data || res).items || [];
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(visible.value.length/25)));
+    error.value = "";
+  } catch (e) { if (current === generation) error.value = e.message; }
+  finally { if (current === generation) loading.value = false; }
+}
+async function importEntries() {
+  saving.value = true;
+  summary.value = error.value = "";
+  try {
+    const res = await apiRequest(path, { method: "POST", csrfToken: auth.state.csrfToken, body: { protocol: protocol.value, entries: entries.value } });
+    const { imported, duplicates, invalid_lines: invalid } = res?.data || res;
+    hasErrors.value = !!invalid.length;
+    summary.value = tt(`导入 ${imported} 条，重复 ${duplicates} 条`, `Imported ${imported}, skipped ${duplicates} duplicates`);
+    if (invalid.length) summary.value += tt("，请检查原始行号 ", ". Check original lines ") + invalid.join(", ");
+    entries.value = entries.value.split("\n").filter((_, i) => invalid.includes(i+1)).join("\n");
+    await refresh();
+  } catch (e) { error.value = e.message; }
+  finally { saving.value = false; }
+}
+async function remove(row) {
+  try { await ElMessageBox.confirm(tt(`移除空闲代理 #${row.id}？`, `Remove unassigned proxy #${row.id}?`)); } catch { return; }
+  saving.value = true;
+  try {
+    await apiRequest(path + "/" + row.id, { method: "DELETE", csrfToken: auth.state.csrfToken });
+    await refresh();
+  } catch (e) { error.value = e.message; }
+  finally { saving.value = false; }
+}
+onMounted(() => { refresh(); timer = setInterval(() => { if (!document.hidden && !saving.value && !loading.value) refresh(); }, 30000); });
+onUnmounted(() => { generation++; clearInterval(timer); });
+</script>
+<style scoped>
+.pool-panel { display:grid; gap:16px; padding:clamp(16px, 2vw, 28px); border-radius:20px; grid-template-columns:minmax(0,1fr); }
+.pool-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.pool-bar h2 { font-size:18px; margin:0; }
+.pool-panel p, .pool-panel small { color:var(--el-text-color-secondary); font-size:13px; line-height:1.65; margin:4px 0 0; }
+.pool-panel small { display:block; font-size:11px; }
+.pool-panel :deep(textarea) { font:13px/1.7 ui-monospace,monospace; }
+</style>

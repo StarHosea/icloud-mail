@@ -94,6 +94,9 @@ func fetchArchiveCandidateHeaders(
 ) ([]archiveCandidate, error) {
 	fields := recipientHeaderFieldsForFetch()
 	fields = append(fields, "Message-ID", "Date", "From", "Subject")
+	if domain.NormalizeReceiveMode(account.ReceiveMode) == domain.ReceiveModeNative {
+		fields = append(fields, "X-Apple-UUID", "X-JNJ")
+	}
 	fields = uniqueHeaderFields(fields)
 	section := &imapv2.FetchItemBodySection{
 		Specifier:    imapv2.PartSpecifierHeader,
@@ -233,7 +236,7 @@ func classifyCandidateFromHeader(
 	if err != nil {
 		return archiveCandidate{}, false, fmt.Errorf("parse candidate header for UID %d: %w", candidate.uid, err)
 	}
-	trustedHeader := trustedDeliveryHeader(header, parsedHeader.Header)
+	trustedHeader := nativeDeliveryHeader(header, parsedHeader.Header, account)
 	var determinate bool
 	candidate.aliasIDs, determinate = classifyArchiveRecipientAliases(trustedHeader, aliases, account, settings.allowWeakRecipientHeaders)
 	if !determinate {

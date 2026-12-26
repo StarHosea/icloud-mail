@@ -303,7 +303,7 @@ func (s *Store) validateStoredCiphertexts(ctx context.Context, tx *sql.Tx, valid
 			if !proxyTableExists {
 				continue
 			}
-		} else if name == "device_app_passwords" || name == "apple_app_passwords" || name == "apple_store_sessions:framework" {
+		} else if name == "proxy_pool" || name == "device_app_passwords" || name == "apple_app_passwords" || name == "apple_store_sessions:framework" {
 			exists, err := s.tableExistsTx(ctx, tx, spec.table)
 			if err != nil {
 				return err
@@ -373,8 +373,11 @@ func (s *Store) validateStoredCiphertexts(ctx context.Context, tx *sql.Tx, valid
 			} else {
 				_, decryptErr = validator.Decrypt(ciphertext)
 			}
-		case "proxy_endpoint", "proxy_upstream":
+		case "proxy_endpoint", "proxy_upstream", "proxy_pool":
 			field := "endpoint"
+			if kind == "proxy_pool" {
+				field = "pool"
+			}
 			if kind == "proxy_upstream" {
 				field = "upstream"
 			}

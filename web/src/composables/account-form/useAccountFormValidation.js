@@ -30,6 +30,7 @@ export function createInitialAccountFormState(initialRole = "primary") {
     imapPort: DEFAULT_IMAP_PORT,
     imapUsername: "",
     imapPassword: "",
+    proxyMode: "prefer",
     proxyEnabled: false,
     proxyEndpoint: "",
     proxyUpstream: "",

@@ -311,7 +311,7 @@ func (c *Cipher) DecryptReceiverPassword(receiverID int64, ct string) (string, e
 
 // EncryptAccountProxyValue binds an account proxy configuration column ("endpoint" or "upstream") to accountID.
 func (c *Cipher) EncryptAccountProxyValue(accountID int64, field, plaintext string) (string, error) {
-	if accountID < 1 || (field != "endpoint" && field != "upstream") {
+	if accountID < 1 || (field != "endpoint" && field != "upstream" && field != "pool") {
 		return "", errors.New("代理配置绑定参数无效")
 	}
 	if c.shouldWriteLegacyCompat() {
@@ -326,7 +326,7 @@ func (c *Cipher) EncryptAccountProxyValue(accountID int64, field, plaintext stri
 
 // DecryptAccountProxyValue authenticates an apc2 row-bound proxy field or falls back to legacy v1.
 func (c *Cipher) DecryptAccountProxyValue(accountID int64, field, ct string) (string, error) {
-	if accountID < 1 || (field != "endpoint" && field != "upstream") {
+	if accountID < 1 || (field != "endpoint" && field != "upstream" && field != "pool") {
 		return "", errors.New("代理配置绑定参数无效")
 	}
 	version, _, ok := strings.Cut(ct, ".")

@@ -762,6 +762,9 @@ func (s *Server) adminAPICreateAccount(basePath string) gin.HandlerFunc {
 			return
 		}
 		created, err := s.store.CreateAccount(c.Request.Context(), account)
+		if writePoolConflict(c, err) {
+			return
+		}
 		if err != nil {
 			if errors.Is(err, store.ErrAliasIdentityConflict) || adminAPIUniqueConstraint(err) {
 				writeAdminAPIError(c, http.StatusConflict, "ACCOUNT_EXISTS", "这个主号已经存在")

@@ -157,6 +157,7 @@ WHERE c.table_schema = 'public'
       ('device_generations', 'encrypted_bundle'),
       ('accounts', 'password_ciphertext'),
       ('mail_receivers', 'password_ciphertext'),
+      ('proxy_pool', 'endpoint_ciphertext'),
       ('account_proxy_configs', 'endpoint_ciphertext'),
       ('account_proxy_configs', 'upstream_ciphertext'),
       ('system_default_proxy_config', 'endpoint_ciphertext'),

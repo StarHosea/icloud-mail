@@ -18,7 +18,7 @@ func issueRow(values ...driver.Value) driver.Rows {
 }
 
 func TestRetirementGateCoversRotationColumns(t *testing.T) {
-	if len(ciphertextInventoryTargets) != 23 || len(encryptedRotationTables) != 23 {
+	if len(ciphertextInventoryTargets) != 24 || len(encryptedRotationTables) != 24 {
 		t.Fatalf("inventory=%d rotation=%d", len(ciphertextInventoryTargets), len(encryptedRotationTables))
 	}
 	ctx := context.Background()

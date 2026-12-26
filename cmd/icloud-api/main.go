@@ -378,13 +378,8 @@ func run() error {
 			}
 			return fmt.Errorf("read account for mail egress guard: %w", err)
 		}
-		if err := familyService.CheckAntiBanGuard(ctx, account, false); err != nil {
-			return err
-		}
-		if familyService.IsAccountEgressOpen(account) {
-			return applefamily.ErrEgressOpen
-		}
-		return nil
+		// Includes the breaker check and honors an explicit admin sync.
+		return familyService.CheckAntiBanGuard(ctx, account, false)
 	}
 	fetcher.SetEgressGuard(mailEgressGuard)
 	seenWorker.SetEgressGuard(mailEgressGuard)
@@ -475,6 +470,7 @@ func run() error {
 	web.SetAliasAutoCreationService(autoManager)
 	web.SetSeenNotifier(seenWorker.Notify)
 	web.SetReadinessChecker(publicIMAPService.Ready)
+	go web.RunProxyPool(workerContext)
 	router, err := web.Router()
 	if err != nil {
 		return err

@@ -57,6 +57,14 @@ func adminResourceRoutePolicy(method, route string) adminResourcePolicy {
 	}
 	if strings.HasPrefix(route, "/system/") {
 		switch route {
+		case "/system/proxy-pool":
+			if read || method == http.MethodPost {
+				return adminResourcePolicy{permissions: []string{adminPermissionManageAccount}, global: true}
+			}
+		case "/system/proxy-pool/:id":
+			if method == http.MethodDelete {
+				return adminResourcePolicy{permissions: []string{adminPermissionManageAccount}, global: true}
+			}
 		case "/system/version/check":
 			if method == http.MethodPost {
 				return adminResourcePolicy{permissions: []string{adminPermissionView}, global: true}

@@ -18,6 +18,8 @@ func (s *Store) inspectCiphertextActivityTx(ctx context.Context, tx *sql.Tx, tar
 	var args []any
 	accountColumn := "account_id"
 	switch target.table {
+	case "proxy_pool":
+		accountColumn = ""
 	case "accounts", "mail_receivers", "pool_clients", "system_default_proxy_config":
 		accountColumn = ""
 		columns = []string{"enabled"}

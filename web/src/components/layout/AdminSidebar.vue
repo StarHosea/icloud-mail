@@ -173,6 +173,7 @@ const DEFAULT_SIDEBAR_ITEMS = [
   { to: { name: "approvals" }, label: "待办验证", labelEn: "Verifications", icon: Bell, section: "approvals", group: "operations" },
   { to: { name: "tasks" }, label: "批量任务", labelEn: "Batch Tasks", icon: Operation, section: "tasks", group: "operations" },
   { to: { name: "accounts" }, label: "账号列表", labelEn: "Accounts", icon: User, section: "accounts", group: "assets" },
+  { to: { name: "proxy-pool" }, label: "代理池", labelEn: "Proxy Pool", icon: Grid, section: "proxy-pool", group: "assets" },
   { to: { name: "devices" }, label: "受信任设备", labelEn: "Trusted Devices", icon: Monitor, section: "devices", group: "assets" },
   { to: { name: "family" }, label: "家庭共享", labelEn: "Family Sharing", icon: House, section: "family", group: "assets" },
   { to: { name: "aliases" }, label: "隐私邮箱", labelEn: "Hide My Email", icon: Message, section: "aliases", group: "business" },
