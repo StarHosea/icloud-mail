@@ -210,6 +210,9 @@ func initializeStoreServices(ctx context.Context, cfg config.Config, db *store.S
 	if _, err := db.LoadMailArchivePolicy(ctx, domain.DefaultMailArchivePolicy(cfg.MailContentLimitBytes, cfg.MailContentRetentionDays)); err != nil {
 		return fmt.Errorf("加载邮件归档策略: %w", err)
 	}
+	if cfg.MailStorage == "memory" {
+		return nil
+	}
 	if err := db.ReconcileMailArchive(ctx); err != nil {
 		return fmt.Errorf("检查邮件归档文件: %w", err)
 	}

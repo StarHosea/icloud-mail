@@ -20,16 +20,6 @@
         </div>
 
         <el-alert
-          v-if="integrityBlocked"
-          :title="t('community.integrityBlockedTitle')"
-          :description="t('community.integrityBlockedDesc')"
-          type="error"
-          show-icon
-          :closable="false"
-          role="alert"
-        />
-
-        <el-alert
           v-if="noticeMessage"
           :title="noticeMessage"
           :type="noticeType"
@@ -69,7 +59,7 @@
           :model="form"
           :rules="rules"
           label-position="top"
-          :disabled="submitting || integrityBlocked"
+          :disabled="submitting"
           @submit.prevent="submit"
         >
           <el-form-item :label="t('login.username')" prop="username">
@@ -96,7 +86,6 @@
             class="login-submit"
             native-type="submit"
             type="primary"
-            :disabled="integrityBlocked"
             :loading="submitting"
           >
             {{ submitting ? t("login.submitting") : t("login.submit") }}
@@ -104,62 +93,8 @@
         </el-form>
       </section>
 
-      <aside
-        class="login-community lg-surface lg-tier-2 lg-conic-rim"
-        data-community-anchor="login-card"
-        :aria-label="t('community.dialogTitle')"
-      >
-        <div class="login-community__head">
-          <div class="login-community__titles">
-            <span class="lg-badge lg-badge--info">{{ t("community.loginCardBadge") }}</span>
-            <h2>{{ t("community.loginCardTitle") }}</h2>
-          </div>
-          <button
-            type="button"
-            class="login-community__qr-btn lg-motion-press"
-            @click="openCommunityDialog({ source: 'login' })"
-          >
-            {{ t("community.loginScanBtn") }}
-          </button>
-        </div>
-
-        <p class="login-community__desc">{{ t("community.loginCardDesc") }}</p>
-
-        <div class="login-community__channels">
-          <div class="login-community__qq-group">
-            <a
-              class="login-community__btn login-community__btn--qq lg-motion-press"
-              :href="community.qq.url"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <span class="lg-tabular">QQ {{ community.qq.number }}</span>
-              <span aria-hidden="true">↗</span>
-            </a>
-            <button
-              type="button"
-              class="login-community__copy lg-motion-press"
-              :title="t('community.copyQqNumber')"
-              :aria-label="t('community.copyQqNumber')"
-              @click="copyQqGroupNumber"
-            >
-              {{ t("common.copy") }}
-            </button>
-          </div>
-          <a
-            class="login-community__btn login-community__btn--tg lg-motion-press"
-            :href="community.telegram.url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <span>Telegram</span>
-            <span aria-hidden="true">↗</span>
-          </a>
-        </div>
-      </aside>
     </div>
 
-    <CommunityDialog />
   </main>
 </template>
 
@@ -170,12 +105,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "v
 import { useRoute, useRouter } from "vue-router";
 
 import AppBrand from "../components/AppBrand.vue";
-import CommunityDialog from "../components/common/CommunityDialog.vue";
 import LocaleSwitch from "../components/LocaleSwitch.vue";
 import ThemeControl from "../components/ThemeControl.vue";
 import RequestAlert from "../components/RequestAlert.vue";
-import { useCommunityDialog } from "../composables/useCommunityDialog.js";
-import { getCommunityConfig, installCommunityDomGuard } from "../config/community.js";
 import { useI18n } from "../i18n/index.js";
 import { useAuth } from "../stores/auth.js";
 import { createActionLock } from "../utils/asyncState.js";
@@ -198,9 +130,6 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuth();
 const { locale, t, tt } = useI18n();
-const { openCommunityDialog } = useCommunityDialog();
-const community = getCommunityConfig();
-const integrityBlocked = ref(false);
 const formRef = ref(null);
 const usernameInput = ref(null);
 const initializing = ref(true);
@@ -286,14 +215,8 @@ async function initialize() {
   initializing.value = false;
 }
 
-async function copyQqGroupNumber() {
-  const ok = await copyText(community.qq.number);
-  if (ok) ElMessage.success(t("community.qqCopied"));
-  else ElMessage.warning(t("community.copyFailed"));
-}
 
 async function submit() {
-  if (integrityBlocked.value) return;
   if (!submitLock.acquire()) return;
   submitting.value = true;
   let shouldClearPassword = true;
@@ -357,7 +280,6 @@ async function submit() {
 }
 
 let csrfRefreshTimer = null;
-let stopCommunityGuard = null;
 let loginReadyRaf = 0;
 let loginReadyRaf2 = 0;
 let lastCsrfPreparedAt = Date.now();
@@ -399,16 +321,7 @@ onMounted(() => {
   initialize().finally(() => {
     lastCsrfPreparedAt = Date.now();
   });
-  stopCommunityGuard = installCommunityDomGuard({
-    selectors: ['[data-community-anchor="login-card"]'],
-    expectedHrefs: [community.qq.url, community.telegram.url],
-    onViolation: () => {
-      integrityBlocked.value = true;
-    },
-    onRestore: () => {
-      integrityBlocked.value = false;
-    },
-  });
+
   csrfRefreshTimer = setInterval(silentRefreshLoginCsrf, 420_000);
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -425,10 +338,6 @@ onBeforeUnmount(() => {
       window.cancelAnimationFrame(loginReadyRaf2);
       loginReadyRaf2 = 0;
     }
-  }
-  if (stopCommunityGuard) {
-    stopCommunityGuard();
-    stopCommunityGuard = null;
   }
   if (csrfRefreshTimer) {
     clearInterval(csrfRefreshTimer);
@@ -500,212 +409,6 @@ onBeforeUnmount(() => {
 
 .login-submit {
   border-radius: 10px;
-}
-
-.login-community {
-  width: 100%;
-  margin-top: 14px;
-  padding: 16px 18px;
-  border-radius: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  box-sizing: border-box;
-}
-
-.login-community__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.login-community__titles {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-  min-width: 0;
-}
-
-.login-community__titles h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 1.35;
-  color: var(--lg-text-strong, var(--text));
-}
-
-.login-community__qr-btn {
-  flex: 0 0 auto;
-  min-height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid var(--lg-chip-glass-rim, var(--lg-row-border));
-  background: var(--lg-chip-glass-bg, var(--lg-row-bg));
-  color: var(--lg-text-strong, var(--text));
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.login-community__qr-btn:hover {
-  border-color: var(--lg-info-rim);
-  color: var(--primary);
-}
-
-.login-community__desc {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--lg-text-subtle, var(--text-secondary));
-}
-
-.login-community__channels {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 8px;
-}
-
-.login-community__qq-group {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-  min-width: 0;
-}
-
-.login-community__btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 36px;
-  padding: 0 11px;
-  border-radius: 10px;
-  font-size: 12.5px;
-  font-weight: 650;
-  text-decoration: none;
-  white-space: nowrap;
-  color: #ffffff;
-}
-
-.login-community__btn--qq {
-  flex: 1 1 auto;
-  min-width: 0;
-  background: linear-gradient(135deg, #007aff 0%, #0284c7 100%);
-  box-shadow: 0 4px 12px rgba(2, 132, 199, 0.22);
-}
-
-.login-community__btn--tg {
-  background: linear-gradient(135deg, #229ed9 0%, #0ea5e9 100%);
-  box-shadow: 0 4px 12px rgba(14, 165, 233, 0.22);
-}
-
-.login-community__btn--qq:hover,
-.login-community__btn--tg:hover {
-  filter: brightness(1.06);
-}
-
-.login-community__copy {
-  flex: 0 0 auto;
-  min-height: 36px;
-  padding: 0 10px;
-  border-radius: 10px;
-  border: 1px solid rgba(15, 23, 42, 0.15);
-  background: rgba(255, 255, 255, 0.56);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  color: var(--lg-text-strong, var(--text));
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.login-community__copy:hover {
-  background: rgba(255, 255, 255, 0.78);
-  border-color: rgba(15, 23, 42, 0.24);
-}
-
-.login-community__copy:focus-visible {
-  outline: 2px solid var(--focus-ring, #2563eb);
-  outline-offset: 2px;
-}
-
-:global(html:is(.dark, [data-theme="dark"]) .login-community__copy) {
-  background: rgba(148, 163, 184, 0.14);
-  border-color: rgba(148, 197, 255, 0.24);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
-  color: #eef5ff;
-}
-
-:global(html:is(.dark, [data-theme="dark"]) .login-community__copy:hover) {
-  background: rgba(148, 163, 184, 0.24);
-  border-color: rgba(148, 197, 255, 0.36);
-  color: #ffffff;
-}
-
-:global(html:is([data-lg-intensity="tinted"], :not([data-lg-intensity])):not(.dark):not([data-theme="dark"]):not([data-lg-reduced-transparency="1"]) .login-community__copy) {
-  background: linear-gradient(168deg, rgba(236, 245, 255, 0.46) 0%, rgba(224, 239, 255, 0.39) 100%);
-  border-color: rgba(104, 142, 194, 0.24);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.68);
-  color: #0f172a;
-}
-
-:global(html:is([data-lg-intensity="tinted"], :not([data-lg-intensity])):not(.dark):not([data-theme="dark"]):not([data-lg-reduced-transparency="1"]) .login-community__copy:hover) {
-  background: linear-gradient(168deg, rgba(242, 248, 255, 0.66) 0%, rgba(230, 242, 255, 0.58) 100%);
-  border-color: rgba(37, 99, 235, 0.36);
-  color: #0052b8;
-}
-
-:global(html:is(.dark, [data-theme="dark"]):is([data-lg-intensity="tinted"], :not([data-lg-intensity])):not([data-lg-reduced-transparency="1"]) .login-community__copy) {
-  background: rgba(30, 44, 70, 0.58);
-  border-color: rgba(158, 192, 238, 0.30);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  color: #eef5ff;
-}
-
-:global(html:is(.dark, [data-theme="dark"]):is([data-lg-intensity="tinted"], :not([data-lg-intensity])):not([data-lg-reduced-transparency="1"]) .login-community__copy:hover) {
-  background: rgba(42, 62, 96, 0.76);
-  border-color: rgba(147, 197, 253, 0.48);
-  color: #ffffff;
-}
-
-:global(html[data-lg-intensity="solid"] .login-community__copy),
-:global(html[data-lg-reduced-transparency="1"] .login-community__copy) {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.22);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
-  color: #0f172a;
-}
-
-:global(html[data-lg-intensity="solid"] .login-community__copy:hover),
-:global(html[data-lg-reduced-transparency="1"] .login-community__copy:hover) {
-  background: #f1f5f9;
-  border-color: rgba(37, 99, 235, 0.42);
-  color: #1d4ed8;
-}
-
-:global(html:is(.dark, [data-theme="dark"])[data-lg-intensity="solid"] .login-community__copy),
-:global(html:is(.dark, [data-theme="dark"])[data-lg-reduced-transparency="1"] .login-community__copy) {
-  background: #1f2b3d;
-  border-color: rgba(148, 184, 232, 0.32);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
-  color: #f1f5f9;
-}
-
-:global(html:is(.dark, [data-theme="dark"])[data-lg-intensity="solid"] .login-community__copy:hover),
-:global(html:is(.dark, [data-theme="dark"])[data-lg-reduced-transparency="1"] .login-community__copy:hover) {
-  background: #29384f;
-  border-color: rgba(147, 197, 253, 0.48);
-  color: #ffffff;
-}
-
-@media (max-width: 480px) {
-  .login-community__channels {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 480px) {

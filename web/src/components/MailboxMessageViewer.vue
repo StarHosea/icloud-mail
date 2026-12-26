@@ -141,6 +141,9 @@
           <header class="inbox-detail-header">
             <div class="inbox-detail-header__title-row">
               <h3 class="inbox-detail-header__subject">{{ selectedMessage.subject || t("inboxSec.viewer.noSubject", {}, "（无主题）") }}</h3>
+              <el-button v-if="selectedMessage.can_trash && selectedMessage.trash_token && alias?.id" size="small" type="danger" plain :disabled="loading || syncing" :loading="trashing" @click="moveToTrash">
+                {{ tt("移至 iCloud 废纸篓", "Move to iCloud Trash") }}
+              </el-button>
               <el-button size="small" text :aria-expanded="headersExpanded" @click="headersExpanded = !headersExpanded">
                 {{ headersExpanded ? t("inboxSec.viewer.collapseHeaders", {}, "收起信头") : t("inboxSec.viewer.expandHeaders", {}, "展开信头") }}
                 <el-icon class="el-icon--right" aria-hidden="true">
@@ -202,6 +205,7 @@
                     <el-icon aria-hidden="true"><Paperclip /></el-icon>
                     {{ att.filename || t("inboxSec.viewer.unnamedAttachment", {}, "未命名附件") }}
                     <template v-if="att.size !== undefined && att.size !== null"> ({{ formatByteSize(att.size) }})</template>
+                    <a v-if="selectedMessage.trash_token && alias?.id" :href="attachmentLink(selectedMessage, idx)" download>{{ tt("下载", "Download") }}</a>
                   </el-tag>
                 </dd>
               </div>
@@ -344,7 +348,11 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowDown, ArrowUp, Close, CopyDocument, FullScreen, Key, Link, Paperclip, Picture, Refresh, Warning } from "@element-plus/icons-vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { apiRequest } from "../api/client.js";
+import { ADMIN_API_PREFIX } from "../utils/runtimePath.js";
+import { useAuth } from "../stores/auth.js";
+import { showRequestError } from "../utils/feedback.js";
 import EmptyState from "./EmptyState.vue";
 import { useLiquidSegmented } from "../composables/useLiquidMotion.js";
 import * as i18nMod from "../i18n/index.js";
@@ -374,7 +382,38 @@ const props = defineProps({
   compact: { type: Boolean, default: false },
 });
 
-defineEmits(["sync", "clear-tag", "toggle-remote-images", "copy-share", "copy-otp-link", "open-full-page", "open-account"]);
+const emit = defineEmits(["sync", "clear-tag", "toggle-remote-images", "copy-share", "copy-otp-link", "open-full-page", "open-account"]);
+
+const auth = useAuth();
+function attachmentLink(message, index) {
+  const query = new URLSearchParams({ uid: message.mailbox_uid, validity: message.uid_validity, revision: message.trash_token, index });
+  return `${ADMIN_API_PREFIX}/aliases/${encodeURIComponent(props.alias.id)}/messages/attachment?${query}`;
+}
+const trashing = ref(false);
+async function moveToTrash() {
+  const message = selectedMessage.value;
+  const id = props.alias?.id;
+  if (!message?.trash_token || !id || trashing.value) return;
+  trashing.value = true;
+  try {
+    await ElMessageBox.confirm(
+      tt("这会将邮件从 iCloud 官方收件箱移至废纸篓，所有设备都会同步此操作。", "This moves the message to iCloud Trash on all devices."),
+      tt("移至 iCloud 废纸篓？", "Move to iCloud Trash?"),
+      { type: "warning", confirmButtonText: tt("移至废纸篓", "Move to Trash"), cancelButtonText: tt("取消", "Cancel") }
+    );
+    if (props.alias?.id !== id || selectedMessage.value?.trash_token !== message.trash_token) return;
+    await apiRequest(`/aliases/${encodeURIComponent(id)}/messages/trash`, {
+      method: "POST", csrfToken: auth.state.csrfToken,
+      body: { uid_validity: message.uid_validity, mailbox_uid: message.mailbox_uid, trash_token: message.trash_token },
+    });
+    ElMessage.success(tt("已移至 iCloud 废纸篓", "Moved to iCloud Trash"));
+    if (props.alias?.id === id) emit("sync");
+  } catch (error) {
+    if (error !== "cancel" && error !== "close") showRequestError(error, tt("请刷新邮箱核对移动结果", "Refresh to check whether the message moved"));
+  } finally {
+    trashing.value = false;
+  }
+}
 
 const resolvedPaneTitle = computed(() => props.paneTitle || t("inboxSec.titles.latestMail", {}, "最新邮件"));
 

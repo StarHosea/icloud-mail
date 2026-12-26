@@ -566,6 +566,16 @@ func scanArchivedMailboxMessage(scanner rowScanner) (domain.ArchivedMailboxMessa
 
 // GetLatestAliasOTPAfter returns the newest valid OTP strictly after after.
 func (s *Store) GetLatestAliasOTPAfter(ctx context.Context, aliasID int64, after time.Time) (domain.OTPRecord, error) {
+	if s.Live != nil {
+		rows, err := s.liveOTPs(ctx, aliasID, "", OTPQueryFilter{After: &after}, 1)
+		if err != nil {
+			return domain.OTPRecord{}, err
+		}
+		if len(rows) == 0 {
+			return domain.OTPRecord{}, ErrNotFound
+		}
+		return rows[0], nil
+	}
 	const validOTP = `am.otp ~ '^[0-9]{6}$'`
 	rows, err := s.queryContext(ctx, `
 		SELECT am.otp, m.internal_date, m.id

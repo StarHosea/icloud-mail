@@ -521,6 +521,21 @@ func (d *Dispatcher) deliverOne(ctx context.Context, src store.PoolWebhookPayloa
 		d.releaseWithTimeout(del)
 		return
 	}
+	if resolver, ok := d.repo.(interface {
+		ResolveLiveWebhook(context.Context, *store.PoolWebhookPayloadSource) error
+	}); ok {
+		readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := resolver.ResolveLiveWebhook(readCtx, &src)
+		cancel()
+		if errors.Is(err, store.ErrNotFound) {
+			d.cancelWithTimeout(del, "source_message_unavailable")
+			return
+		}
+		if err != nil {
+			d.completeWithTimeout(del, false, 0, "source_read_failed")
+			return
+		}
+	}
 	authCtx, authCancel := context.WithTimeout(ctx, 3*time.Second)
 	authorized, revokeReason, authErr := d.repo.VerifyWebhookStillAuthorized(authCtx, del)
 	authCancel()

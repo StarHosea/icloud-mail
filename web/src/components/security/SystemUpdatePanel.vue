@@ -29,46 +29,6 @@
           <time>{{ date(version.checked_at) }}</time>
         </div>
       </div>
-      <aside class="update-community lg-crystal-subrow" :aria-label="t('community.updateBannerTitle')">
-        <div class="update-community__copy">
-          <strong>{{ t("community.updateBannerTitle") }}</strong>
-          <small>{{ t("community.updateBannerDesc") }}</small>
-        </div>
-        <div class="update-community__actions">
-          <a
-            class="update-community__pill update-community__pill--qq lg-motion-press"
-            :href="community.qq.url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <span class="lg-tabular">QQ {{ community.qq.number }}</span>
-            <span aria-hidden="true">↗</span>
-          </a>
-          <a
-            class="update-community__pill update-community__pill--tg lg-motion-press"
-            :href="community.telegram.url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <span>Telegram</span>
-            <span aria-hidden="true">↗</span>
-          </a>
-          <button
-            type="button"
-            class="update-community__pill update-community__pill--ghost lg-motion-press"
-            @click="openUpdateCommunity"
-          >
-            {{ t("community.loginScanBtn") }}
-          </button>
-          <button
-            type="button"
-            class="update-community__pill update-community__pill--ghost lg-motion-press"
-            @click="copyDiagnosticSummary"
-          >
-            {{ t("community.alertCopyDiag") }}
-          </button>
-        </div>
-      </aside>
       <form @submit.prevent="save(draft)">
         <div class="row">
           <h3>{{ t("systemVersion.remote") }}</h3>
@@ -117,18 +77,13 @@
 import { Refresh } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, ref, watch } from "vue";
-import { useCommunityDialog } from "../../composables/useCommunityDialog.js";
 import { useSystemVersion } from "../../composables/useSystemVersion.js";
-import { getCommunityConfig } from "../../config/community.js";
 import { useI18n } from "../../i18n/index.js";
 import { copyText } from "../../utils/clipboard.js";
-import { buildRedactedDiagnosticText } from "../../utils/communityDiag.js";
 import RequestAlert from "../RequestAlert.vue";
 
 defineProps({ embedded: Boolean });
 const { t, locale, isEnglish } = useI18n();
-const { openCommunityDialog } = useCommunityDialog();
-const community = getCommunityConfig();
 const { visible, version, busy, error, notice, canConfigure, canUpdate, canRollback, save, check, install } = useSystemVersion();
 const draft = ref("");
 watch(() => version.value?.custom_remote_url, (url) => { draft.value = url || ""; }, { immediate: true });
@@ -150,31 +105,6 @@ function date(raw) {
 async function copyCommand() {
   if (await copyText(version.value.docker_command)) ElMessage.success(t("systemVersion.copied"));
   else ElMessage.warning(t("systemVersion.copyFailed"));
-}
-
-function buildVersionDiagnostic() {
-  const v = version.value || {};
-  return buildRedactedDiagnosticText({
-    version: v.current_version || "",
-    buildMode: v.build_mode || "",
-    commit: v.commit || "",
-    routePath: typeof window !== "undefined" ? window.location.pathname : "",
-    locale: locale.value,
-    summary: status.value,
-  });
-}
-
-async function copyDiagnosticSummary() {
-  const ok = await copyText(buildVersionDiagnostic());
-  if (ok) ElMessage.success(t("community.diagCopied"));
-  else ElMessage.warning(t("community.copyFailed"));
-}
-
-function openUpdateCommunity() {
-  openCommunityDialog({
-    source: "system-update",
-    diagnosticText: buildVersionDiagnostic(),
-  });
 }
 
 async function confirm(action) {
@@ -267,61 +197,4 @@ a, .overview .highlight { color: var(--primary); }
   color: var(--lg-warn-fg);
 }
 .row :deep(.el-button + .el-button) { margin-left: 0; }
-.update-community {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  padding: 13px 15px;
-  border-radius: 14px;
-  background: var(--lg-text-carrier-sub-bg, var(--lg-row-bg));
-  border: 1px solid var(--lg-crystal-subrow-rim, var(--lg-row-border));
-}
-.update-community__copy {
-  flex: 1 1 260px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.update-community__copy strong {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--lg-text-strong, var(--text));
-}
-.update-community__actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.update-community__pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 650;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  border: 1px solid transparent;
-}
-.update-community__pill--qq {
-  background: linear-gradient(135deg, #007aff 0%, #0284c7 100%);
-  color: #ffffff;
-}
-.update-community__pill--tg {
-  background: linear-gradient(135deg, #229ed9 0%, #0ea5e9 100%);
-  color: #ffffff;
-}
-.update-community__pill--ghost {
-  background: var(--lg-chip-glass-bg, var(--lg-row-bg));
-  border-color: var(--lg-chip-glass-rim, var(--lg-row-border));
-  color: var(--lg-text-strong, var(--text));
-}
-.update-community__pill:hover { filter: brightness(1.06); }
 </style>

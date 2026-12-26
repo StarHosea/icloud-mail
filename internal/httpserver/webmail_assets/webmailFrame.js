@@ -466,25 +466,11 @@ export function buildWebmailDomSkeleton({ doc, win = globalThis.window, host, re
   }, [refs.mobileBackBtn, refs.readerContent]);
   refs.reader = reader;
 
-  const communityBar = h(doc, "footer", "wm-community-bar", null, { "data-optical-row": "1", "aria-label": "Official Community" }, [
-    h(doc, "span", "wm-community-bar__lead", en ? "Official Community · Updates & Scripts:" : "官方社区 · 获取更新与对接脚本："),
-    h(doc, "div", "wm-community-bar__links", null, null, [
-      h(doc, "a", "wm-community-link wm-community-link--qq", en ? "QQ Group 1105888476 ↗" : "QQ 群 1105888476 ↗", {
-        href: "https://qm.qq.com/q/6KWBNKKDEk",
-        target: "_blank",
-        rel: "noopener noreferrer",
-      }),
-      h(doc, "a", "wm-community-link wm-community-link--tg", en ? "Telegram Group ↗" : "Telegram 群 ↗", {
-        href: "https://t.me/+gvFwlbwqkCo2YWI1",
-        target: "_blank",
-        rel: "noopener noreferrer",
-      }),
-    ]),
-  ]);
+
 
   refs.toast = h(doc, "div", "wm-toast", null, { hidden: true, role: "status", "aria-live": "polite", "data-optical-row": "1" });
   refs.appRoot = h(doc, "div", "wm-app lg-motion-enter", null, { "data-mobile-pane": state.mobilePane }, [
-    masthead, refs.liveStrip, refs.otpCapsule, h(doc, "main", "wm-workspace", null, null, [sidebar, reader]), communityBar, refs.toast,
+    masthead, refs.liveStrip, refs.otpCapsule, h(doc, "main", "wm-workspace", null, null, [sidebar, reader]), refs.toast,
   ]);
 
   refs.appRoot.addEventListener?.("click", onAppClick);

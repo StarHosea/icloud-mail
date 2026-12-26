@@ -134,6 +134,10 @@ func (s *Server) adminAPIInboxMessages(c *gin.Context) {
 		}
 		aliasAccountID = alias.AccountID
 	}
+	if s.store.Live != nil {
+		s.liveSearch(c, ids, aliasID, filter, limit, offset)
+		return
+	}
 	query := store.InboxSearchFilter{AccountIDs: ids, AliasID: aliasID, Sort: filter.sort, Order: filter.order, Limit: limit, Offset: offset, Tokens: filter.tokens, HasAttachment: filter.hasAttachment}
 	rows, total, err := s.store.ListInboxMessages(c.Request.Context(), query)
 	fallback := errors.Is(err, store.ErrInboxSearchPending)

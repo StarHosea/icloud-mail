@@ -196,7 +196,9 @@ func (s *Server) adminAPIAliasMessages(c *gin.Context) {
 
 	var messages []inboxMessageDTO
 	var totalArchived int
-	if filter.active() || filter.sort != "received_at" || filter.order != "desc" {
+	if s.store.Live != nil {
+		messages, totalArchived, err = s.livePreviews(c.Request.Context(), alias, limit, tag, allowRemoteImages, false, true, filter)
+	} else if filter.active() || filter.sort != "received_at" || filter.order != "desc" {
 		messages, totalArchived, err = s.loadFilteredAdminInboxMessages(c.Request.Context(), alias, limit, tag, allowRemoteImages, filter)
 	} else {
 		messages, totalArchived, err = s.loadInboxPreviewMessages(c.Request.Context(), alias, limit, tag, allowRemoteImages)
@@ -211,6 +213,16 @@ func (s *Server) adminAPIAliasMessages(c *gin.Context) {
 	if grantErr != nil {
 		s.writeAdminAPIInternalError(c, grantErr)
 		return
+	}
+	if s.store.Live != nil {
+		access, e := s.adminAPIGrantSnapshot(c)
+		if e != nil {
+			s.writeAdminAPIInternalError(c, e)
+			return
+		}
+		for i := range messages {
+			messages[i].CanTrash = access.allows(alias.AccountID, adminPermissionManageAccount)
+		}
 	}
 	writeAdminAPIData(c, http.StatusOK, gin.H{
 		"alias":          s.buildInboxAliasDTO(c.Request.Context(), alias, true, grants.allows(alias.AccountID, adminPermissionManageKeys)),
@@ -258,12 +270,19 @@ func (s *Server) adminAPISyncAliasMessages(c *gin.Context) {
 		return
 	}
 
-	syncWarning := s.triggerOnDemandInboxSync(c.Request.Context(), alias, 35*time.Second)
-	if refreshed, refreshErr := s.store.GetAlias(c.Request.Context(), id); refreshErr == nil {
-		alias = refreshed
-	}
+	syncWarning := ""
+	var messages []inboxMessageDTO
+	var totalArchived int
+	if s.store.Live != nil {
+		messages, totalArchived, err = s.livePreviews(c.Request.Context(), alias, limit, tag, input.RemoteImages, true, true, adminInboxFilter{})
+	} else {
+		syncWarning = s.triggerOnDemandInboxSync(c.Request.Context(), alias, 35*time.Second)
+		if refreshed, refreshErr := s.store.GetAlias(c.Request.Context(), id); refreshErr == nil {
+			alias = refreshed
+		}
 
-	messages, totalArchived, err := s.loadInboxPreviewMessages(c.Request.Context(), alias, limit, tag, input.RemoteImages)
+		messages, totalArchived, err = s.loadInboxPreviewMessages(c.Request.Context(), alias, limit, tag, input.RemoteImages)
+	}
 	if err != nil {
 		s.writeAdminAPIInternalError(c, err)
 		return
@@ -276,6 +295,16 @@ func (s *Server) adminAPISyncAliasMessages(c *gin.Context) {
 	s.audit(c, &session.AdminID, session.Username, "inbox_sync", "alias", strconv.FormatInt(id, 10), auditResult, "")
 	c.Header("Cache-Control", "no-store")
 	s.rememberPublicationAlias(c, alias)
+	if s.store.Live != nil {
+		access, e := s.adminAPIGrantSnapshot(c)
+		if e != nil {
+			s.writeAdminAPIInternalError(c, e)
+			return
+		}
+		for i := range messages {
+			messages[i].CanTrash = access.allows(alias.AccountID, adminPermissionManageAccount)
+		}
+	}
 	writeAdminAPIData(c, http.StatusOK, gin.H{
 		"alias":          s.buildInboxAliasDTO(c.Request.Context(), alias, true),
 		"messages":       messages,
@@ -316,6 +345,9 @@ func (s *Server) buildInboxAliasDTO(ctx context.Context, alias domain.Alias, inc
 }
 
 func (s *Server) triggerOnDemandInboxSync(ctx context.Context, alias domain.Alias, timeout time.Duration) string {
+	if s.store.Live != nil {
+		return ""
+	}
 	if !alias.Enabled || alias.AccountDisabled {
 		return "该隐藏邮箱或所属主号当前已停用，仅展示本地已归档邮件。"
 	}
@@ -358,6 +390,9 @@ func (s *Server) loadInboxPreviewMessages(
 	tag string,
 	allowRemoteImages bool,
 ) ([]inboxMessageDTO, int, error) {
+	if s.store.Live != nil {
+		return s.livePreviews(ctx, alias, limit, tag, allowRemoteImages, false, false, adminInboxFilter{})
+	}
 	scanLimit := limit
 	normalizedTag := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(tag, "+")))
 	if normalizedTag != "" {

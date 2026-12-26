@@ -443,5 +443,5 @@ test("Source regression checks for Vue/composable critical fixes (#74/#37/#34/#3
   assert.match(accountsView, /Promise\.allSettled/);
 
   const adminLayout = readWebFile("src/layouts/AdminLayout.vue");
-  assert.match(adminLayout, /onRestore/);
+  assert.doesNotMatch(adminLayout, /installCommunityDomGuard|communityIntegrityBroken|CommunityDialog/);
 });

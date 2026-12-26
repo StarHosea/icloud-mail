@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 
 import { normalizeRecord, F } from "../api/admin/schema.js";
 import { normalizeNativeAuthStatus } from "../api/admin/nativeFamilyNormalizers.js";
-import { installCommunityDomGuard } from "../config/community.js";
 import {
   applyLoadedAccountToForm,
   createInitialAccountFormState,
@@ -117,83 +116,6 @@ test("[P1-8] useAsyncAction aborts post-confirm mutation on reset() and useAbort
   assert.equal(await p1, "stale");
   assert.equal(await p2, "fresh");
   assert.equal(slot.loading.value, false);
-});
-
-test("[PERF #24] installCommunityDomGuard uses single MutationObserver scoped to narrow observeRoots", () => {
-  const prevWindow = globalThis.window;
-  const prevDocument = globalThis.document;
-  const prevObserver = globalThis.MutationObserver;
-
-  const observerInstances = [];
-  class FakeMutationObserver {
-    constructor(cb) {
-      this.cb = cb;
-      this.observed = [];
-      this.disconnected = 0;
-      observerInstances.push(this);
-    }
-    observe(target, opts) {
-      this.observed.push({ target, opts });
-    }
-    disconnect() {
-      this.disconnected += 1;
-    }
-  }
-
-  const fakeBody = { nodeType: 1, tagName: "BODY", parentElement: null };
-  const fakeShell = { nodeType: 1, tagName: "DIV", parentElement: fakeBody };
-  const fakeTopbar = { nodeType: 1, tagName: "HEADER", parentElement: fakeShell };
-  const fakeSidebar = { nodeType: 1, tagName: "ASIDE", parentElement: fakeShell };
-
-  globalThis.MutationObserver = FakeMutationObserver;
-  globalThis.window = {
-    innerWidth: 1280,
-    innerHeight: 800,
-    addEventListener() {},
-    removeEventListener() {},
-    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", pointerEvents: "auto" }),
-  };
-  globalThis.document = {
-    hidden: false,
-    body: fakeBody,
-    addEventListener() {},
-    removeEventListener() {},
-    querySelectorAll(sel) {
-      if (sel === ".admin-topbar") return [fakeTopbar];
-      if (sel === ".admin-sidebar") return [fakeSidebar];
-      return [];
-    },
-  };
-
-  try {
-    const stop = installCommunityDomGuard({
-      rules: [
-        { selectors: [".topbar-link"], expectedHrefs: ["https://example.test/1"] },
-        { selectors: [".sidebar-link"], expectedHrefs: ["https://example.test/2"] },
-      ],
-      observeRoots: [".admin-topbar", ".admin-sidebar"],
-      initialDelayMs: 60_000,
-      intervalMs: 60_000,
-    });
-
-    assert.equal(observerInstances.length, 1, "must merge rules into a single MutationObserver");
-    const obs = observerInstances[0];
-    const bodySubtreeCall = obs.observed.find((item) => item.target === fakeBody && item.opts?.subtree === true);
-    assert.equal(bodySubtreeCall, undefined, "must not attach subtree:true observer to document.body");
-    assert.ok(obs.observed.some((item) => item.target === fakeTopbar && item.opts?.subtree === true));
-    assert.ok(obs.observed.some((item) => item.target === fakeSidebar && item.opts?.subtree === true));
-
-    const prevDisconnects = obs.disconnected;
-    stop();
-    assert.equal(obs.disconnected, prevDisconnects + 1, "stop() must disconnect observer");
-  } finally {
-    if (prevWindow === undefined) delete globalThis.window;
-    else globalThis.window = prevWindow;
-    if (prevDocument === undefined) delete globalThis.document;
-    else globalThis.document = prevDocument;
-    if (prevObserver === undefined) delete globalThis.MutationObserver;
-    else globalThis.MutationObserver = prevObserver;
-  }
 });
 
 test("[PERF #25] i18n flat bundle lookup handles locale switch, deep keys, zero params, and fallback", () => {

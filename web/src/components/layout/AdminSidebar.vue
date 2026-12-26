@@ -72,43 +72,7 @@
     </nav>
 
     <div class="admin-sidebar__footer">
-      <div class="admin-sidebar__community" data-community-anchor="sidebar">
-        <button
-          type="button"
-          class="admin-sidebar__community-head"
-          :title="t('community.topbarAria')"
-          @click="openSidebarCommunity"
-        >
-          <span class="admin-sidebar__community-icon" aria-hidden="true">
-            <ChatDotRound />
-          </span>
-          <span class="admin-sidebar__community-copy">
-            <strong>{{ t("community.sidebarTitle") }}</strong>
-            <small>{{ t("community.sidebarSubtitle") }}</small>
-          </span>
-          <span class="admin-sidebar__community-qr">{{ t("community.sidebarQrBtn") }}</span>
-        </button>
-        <div class="admin-sidebar__community-links">
-          <a
-            class="admin-sidebar__community-pill admin-sidebar__community-pill--qq"
-            :href="community.qq.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            :title="`${t('community.qqTitle')} ${community.qq.number}`"
-          >
-            <span class="lg-tabular">QQ {{ community.qq.number }}</span>
-          </a>
-          <a
-            class="admin-sidebar__community-pill admin-sidebar__community-pill--tg"
-            :href="community.telegram.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            :title="t('community.tgTitle')"
-          >
-            <span>TG ↗</span>
-          </a>
-        </div>
-      </div>
+
       <div class="admin-sidebar__footer-main">
         <span class="admin-sidebar__username" :title="auth.state.username">
           {{ auth.state.username }}
@@ -136,8 +100,6 @@ import { ElMessage } from "element-plus";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import AppBrand from "../AppBrand.vue";
-import { useCommunityDialog } from "../../composables/useCommunityDialog.js";
-import { getCommunityConfig } from "../../config/community.js";
 import { useI18n } from "../../i18n/index.js";
 import { useAuth } from "../../stores/auth.js";
 import { getActiveAdminSection } from "../../utils/adminNavigation.js";
@@ -193,15 +155,7 @@ const pillY = ref(0);
 const pillHeight = ref(36);
 const pillReady = ref(false);
 const pillAnimated = ref(false);
-const community = getCommunityConfig();
-const { openCommunityDialog } = useCommunityDialog();
 
-function openSidebarCommunity() {
-  if (props.mode === "drawer") {
-    emit("close");
-  }
-  openCommunityDialog({ source: "sidebar" });
-}
 
 const rootClasses = computed(() =>
   props.mode === "drawer"

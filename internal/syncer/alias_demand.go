@@ -33,6 +33,9 @@ const aliasDemandSyncReuseInterval = 2 * time.Second
 // SyncAliasOnDemand shares a bounded receive run between concurrent readers.
 // Only a caught-up result may be reused for the next two seconds.
 func (m *Manager) SyncAliasOnDemand(ctx context.Context, aliasID int64) error {
+	if m.Live != nil {
+		return m.Live.Warm(ctx, aliasID)
+	}
 	if aliasID < 1 || ctx == nil {
 		return errors.New("alias demand requires an ID and context")
 	}

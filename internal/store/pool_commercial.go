@@ -349,7 +349,7 @@ func (s *Store) enqueueAliasWebhookEventsTx(
 	aliasID, messageID int64,
 	hasOTP bool,
 	fromJSON, toJSON, ccJSON, subject string,
-	now time.Time,
+	now time.Time, liveToken ...string,
 ) error {
 	active, err := s.hasAliasWebhooksTx(ctx, tx)
 	if err != nil || !active {
@@ -449,6 +449,9 @@ func (s *Store) enqueueAliasWebhookEventsTx(
 			continue
 		}
 		eventID := fmt.Sprintf("%s_%s_%d_%d", eventPrefix, cid, aliasID, messageID)
+		if len(liveToken) > 0 {
+			eventID += "_live_" + liveToken[0]
+		}
 		res, err := s.txExecContext(ctx, tx, `
 			INSERT INTO pool_webhook_deliveries(
 				event_id, client_id, alias_id, message_id, event_type, status, attempts, policy_version, created_at, next_retry_at

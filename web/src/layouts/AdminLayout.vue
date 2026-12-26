@@ -146,18 +146,6 @@
             <span class="topbar-inbox-label">{{ t("topbar.inboxBtn") }}</span>
           </el-button>
 
-          <button
-            type="button"
-            class="topbar-community-btn lg-conic-rim"
-            data-community-anchor="topbar"
-            :aria-label="t('community.topbarAria')"
-            :title="t('community.topbarAria')"
-            @click="openCommunityDialog({ source: 'topbar' })"
-          >
-            <el-icon class="topbar-community-btn__icon" aria-hidden="true"><ChatDotRound /></el-icon>
-            <span class="topbar-community-btn__label">{{ t("community.topbarBtn") }}</span>
-          </button>
-
           <LocaleSwitch />
           <ThemeControl />
           <div class="admin-topbar__account" :title="auth.state.username">
@@ -190,21 +178,14 @@
     <BatchFlightOverlay />
     <FloatingBackTopButton />
     <GlobalCommandPalette v-model="commandPaletteOpen" />
-    <CommunityDialog />
     <SystemVersionDialog v-if="versionVisible && versionDialogOpen" :key="versionSession" />
-    <div v-if="communityIntegrityBroken" class="community-integrity-lock" role="alertdialog" aria-modal="true">
-      <div class="community-integrity-lock__card lg-surface lg-tier-3 lg-conic-rim">
-        <h2>{{ t("community.integrityBlockedTitle") }}</h2>
-        <p>{{ t("community.integrityBlockedDesc") }}</p>
-      </div>
-    </div>
+
   </div>
 </template>
 
 <script setup>
 import {
   Bell,
-  ChatDotRound,
   DataLine,
   Grid,
   House,
@@ -224,7 +205,6 @@ import { useRoute, useRouter } from "vue-router";
 
 import { listAuthChallenges } from "../api/admin.js";
 import GlobalCommandPalette from "../components/GlobalCommandPalette.vue";
-import CommunityDialog from "../components/common/CommunityDialog.vue";
 import LocaleSwitch from "../components/LocaleSwitch.vue";
 import BatchFlightOverlay from "../components/batch/BatchFlightOverlay.vue";
 import BatchJobCenterDrawer from "../components/batch/BatchJobCenterDrawer.vue";
@@ -234,9 +214,7 @@ import PageContextBreadcrumb from "../components/layout/PageContextBreadcrumb.vu
 import SystemVersionBadge from "../components/security/SystemVersionBadge.vue";
 import ThemeControl from "../components/ThemeControl.vue";
 import { useRealtimeCockpitStream } from "../composables/cockpit/useRealtimeCockpitStream.js";
-import { useCommunityDialog } from "../composables/useCommunityDialog.js";
 import { provideSystemVersion } from "../composables/useSystemVersion.js";
-import { getCommunityConfig, installCommunityDomGuard } from "../config/community.js";
 import {
   createDebouncedApprovalScheduler,
   emitApprovalChanged,
@@ -271,10 +249,6 @@ const { visible: versionVisible, session: versionSession, dialogOpen: versionDia
 const SystemVersionDialog = defineAsyncComponent(() => import("../components/security/SystemVersionDialog.vue"));
 const page = usePageHeader();
 const { locale, t, tt } = useI18n();
-const { openCommunityDialog } = useCommunityDialog();
-const community = getCommunityConfig();
-const communityIntegrityBroken = ref(false);
-let stopCommunityGuard = null;
 const drawerOpen = ref(false);
 const commandPaletteOpen = ref(false);
 const topbarEl = ref(null);
@@ -552,30 +526,10 @@ onMounted(() => {
     topbarResizeObserver = new ResizeObserver(() => syncTopbarStickyOffset());
     topbarResizeObserver.observe(topbarEl.value);
   }
-  stopCommunityGuard = installCommunityDomGuard({
-    observeRoots: [() => topbarEl.value, "aside.admin-sidebar"],
-    rules: [
-      { selectors: ['[data-community-anchor="topbar"]', '[data-community-anchor="sidebar"]'] },
-      {
-        selectors: ['aside.admin-sidebar [data-community-anchor="sidebar"]'],
-        expectedHrefs: [community.qq.url, community.telegram.url],
-        shouldEnforce: () => typeof window !== "undefined" && window.innerWidth >= 1025,
-      },
-    ],
-    initialDelayMs: 1000,
-    intervalMs: 15_000,
-    onViolation: () => {
-      communityIntegrityBroken.value = true;
-    },
-    onRestore: () => {
-      communityIntegrityBroken.value = false;
-    },
-  });
+
 });
 
 onBeforeUnmount(() => {
-  stopCommunityGuard?.();
-  stopCommunityGuard = null;
   unsubStreamSignal();
   unsubApprovalChanged();
   unsubSwrRevalidate();
@@ -633,127 +587,6 @@ onBeforeUnmount(() => {
   transform: scale(0.985);
 }
 
-.topbar-community-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 0;
-  background: var(--lg-fill-pill);
-  box-shadow: var(--lg-inset-pill), 0 3px 10px rgba(15, 23, 42, 0.08);
-  color: var(--primary, #007aff);
-  font-size: 12.5px;
-  font-weight: 650;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
-}
-
-.topbar-community-btn:hover {
-  background: var(--lg-fill-pill-hover, var(--lg-fill-pill));
-  box-shadow: var(--lg-inset-pill), inset 0 0 0 1px var(--lg-info-rim), 0 4px 12px rgba(37, 99, 235, 0.14);
-}
-
-.topbar-community-btn:active {
-  transform: scale(0.985);
-}
-
-.topbar-community-btn__icon {
-  font-size: 14px;
-  flex-shrink: 0;
-}
-
-.community-integrity-lock {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(15, 23, 42, 0.72);
-}
-
-.community-integrity-lock__card {
-  max-width: 440px;
-  padding: 24px;
-  border-radius: 20px;
-  text-align: center;
-}
-
-.community-integrity-lock__card h2 {
-  margin: 0 0 10px;
-  font-size: 18px;
-  color: var(--lg-err-fg, #dc2626);
-}
-
-.community-integrity-lock__card p {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--lg-text-body, var(--text-secondary));
-}
-
-.topbar-cmdk-trigger__icon {
-  font-size: 14px;
-  flex-shrink: 0;
-}
-
-.topbar-cmdk-trigger__text {
-  white-space: nowrap;
-}
-
-.topbar-cmdk-trigger__kbd {
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.32));
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary, #475569);
-}
-
-.topbar-batch-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-left: 5px;
-  padding: 0 6px;
-  min-width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.topbar-batch-pill--active {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-
-.topbar-batch-pill--danger {
-  background: rgba(239, 68, 68, 0.16);
-  color: var(--el-color-danger);
-}
-
-:deep(.topbar-batch-btn.is-flight-arrived) {
-  animation: lg-batch-target-pop 540ms cubic-bezier(0.22, 1, 0.36, 1);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.28), 0 8px 20px -6px rgba(37, 99, 235, 0.42);
-}
-
-@keyframes lg-batch-target-pop {
-  0% { transform: scale(1); }
-  32% { transform: scale(1.11); }
-  66% { transform: scale(0.97); }
-  100% { transform: scale(1); }
-}
-
-.admin-content :deep(.lg-swap-leave-active) {
-  display: none !important;
-  transition: none !important;
-}
 @media (prefers-reduced-motion: no-preference) {
   .admin-content :deep(.lg-swap-enter-active) {
     transition: transform var(--lg-motion-route-enter-dur, 120ms) cubic-bezier(0.22, 1, 0.36, 1) !important;
@@ -817,12 +650,8 @@ onBeforeUnmount(() => {
 
 @media (min-width: 901px) and (max-width: 1420px) {
   .topbar-inbox-label,
-  .topbar-community-btn__label,
   .admin-topbar__username {
     display: none;
-  }
-  .topbar-community-btn {
-    padding: 0 9px;
   }
   .topbar-cmdk-trigger {
     max-width: 136px;
@@ -842,12 +671,8 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 900px) {
-  .topbar-cmdk-trigger__text,
-  .topbar-community-btn__label {
+  .topbar-cmdk-trigger__text {
     display: none;
-  }
-  .topbar-community-btn {
-    padding: 0 9px;
   }
 }
 

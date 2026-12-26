@@ -49,7 +49,7 @@ const pageHTML = `<!doctype html>
   <main class="wrap">
     <header class="topbar glass">
       <div class="brand">iCloud Mail 服务状态</div>
-      <div class="actions"><a class="btn" href="https://qm.qq.com/q/6KWBNKKDEk" target="_blank" rel="noopener noreferrer">QQ 群 1105888476</a><a class="btn" href="https://t.me/+gvFwlbwqkCo2YWI1" target="_blank" rel="noopener noreferrer">Telegram 群</a><button id="refresh-btn" class="btn" type="button">立即刷新</button><a class="btn" href="/status/changelog.xml" type="application/atom+xml">Atom 变更订阅</a></div>
+      <div class="actions"><button id="refresh-btn" class="btn" type="button">立即刷新</button><a class="btn" href="/status/changelog.xml" type="application/atom+xml">Atom 变更订阅</a></div>
     </header>
     <section id="overall-banner" class="banner glass" aria-live="polite">
       <div class="banner-row"><h1 id="overall-title">正在同步实时运行状态…</h1><span id="overall-badge" class="badge" data-state="loading"><span class="dot" aria-hidden="true"></span><span id="overall-badge-text">检测中</span></span></div>
@@ -73,7 +73,7 @@ const pageHTML = `<!doctype html>
         <article class="card glass" data-sla="webhook_success_rate_24h"><span class="sla-label">24h 投递成功率 (webhook_success_rate_24h)</span><div id="sla-webhook_success_rate_24h" class="metric num">--</div></article>
       </div>
     </section>
-    <footer class="foot">免敏公开状态数据源 <code>/api/v1/status</code> · 发布动态订阅 <a href="/status/changelog.xml">/status/changelog.xml</a> · 官方社区：<a href="https://qm.qq.com/q/6KWBNKKDEk" target="_blank" rel="noopener noreferrer">QQ 群 1105888476</a> · <a href="https://t.me/+gvFwlbwqkCo2YWI1" target="_blank" rel="noopener noreferrer">Telegram 群</a></footer>
+    <footer class="foot">免敏公开状态数据源 <code>/api/v1/status</code> · 发布动态订阅 <a href="/status/changelog.xml">/status/changelog.xml</a></footer>
   </main>
   <script src="/status/status.js" defer></script>
 </body>

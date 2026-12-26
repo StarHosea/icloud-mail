@@ -63,6 +63,7 @@ type parsedMessage struct {
 }
 
 type mimeLimits struct {
+	capture           *attachmentCapture
 	maxBodyBytes      int64
 	maxSubjectBytes   int
 	maxMessageIDBytes int
@@ -366,6 +367,9 @@ func walkMIME(header textproto.MIMEHeader, body io.Reader, parsed *parsedMessage
 		if budget.attachmentsRemaining == 0 {
 			parsed.bodyTruncated = true
 			return nil
+		}
+		if capture := budget.limits.capture; capture != nil && len(parsed.attachments) == capture.index {
+			decoded = io.TeeReader(decoded, &capture.data)
 		}
 		size, err := countLimited(decoded, maxPartBytes)
 		if err != nil {
@@ -770,4 +774,24 @@ func isPartialMIMEError(err error) bool {
 	}
 	lower := strings.ToLower(err.Error())
 	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || strings.Contains(lower, "unexpected eof") || strings.Contains(lower, "nextpart: eof")
+}
+
+type attachmentCapture struct {
+	index int
+	data  bytes.Buffer
+}
+
+// LiveAttachment uses exactly the preview parser's MIME traversal and limits.
+func LiveAttachment(raw []byte, index int) (string, []byte, error) {
+	if index < 0 || index >= defaultMaxAttachments {
+		return "", nil, ErrLiveChanged
+	}
+	capture := attachmentCapture{index: index}
+	limits := defaultMIMELimits(0, defaultMetadataResultBytes)
+	limits.capture = &capture
+	parsed, err := parseMIMEMessageReader(bytes.NewReader(raw), int64(len(raw)), limits)
+	if err != nil || index >= len(parsed.attachments) || parsed.attachments[index].Size != int64(capture.data.Len()) {
+		return "", nil, ErrLiveUnavailable
+	}
+	return parsed.attachments[index].Filename, capture.data.Bytes(), nil
 }

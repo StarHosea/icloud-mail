@@ -1,0 +1,387 @@
+package mail
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	imap "github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+	"icloud-api/internal/domain"
+)
+
+var ErrLiveUnavailable = errors.New("iCloud IMAP unavailable")
+var ErrLiveChanged = errors.New("iCloud mailbox changed, refresh required")
+
+type LiveRepository interface {
+	GetAccount(context.Context, int64) (domain.Account, error)
+	GetAlias(context.Context, int64) (domain.Alias, error)
+	ListEnabledAliasesByAccount(context.Context, int64) ([]domain.Alias, error)
+}
+type Live struct {
+	acquire func(context.Context, int64, string, string, string, string, fetchSettings) (*imapclient.Client, bool, func(bool), error)
+	repo    LiveRepository
+	fetcher *Fetcher
+	decrypt func(int64, string) (string, error)
+	slot    func(context.Context, int64, func() error) error
+	cache   liveCache
+}
+
+func NewLive(ctx context.Context, r LiveRepository, f *Fetcher, decrypt func(int64, string) (string, error), slot func(context.Context, int64, func() error) error, limit int) *Live {
+	l := &Live{acquire: acquireArchiveConnection, repo: r, fetcher: f, decrypt: decrypt, slot: slot}
+	l.cache.limit = limit
+	go l.cache.sweep(ctx)
+	return l
+}
+func (l *Live) Invalidate(ctx context.Context, id int64) error {
+	return l.slot(ctx, id, func() error { l.cache.invalidate(id); return nil })
+}
+func (l *Live) Warm(ctx context.Context, id int64) error {
+	_, err := l.Read(ctx, id, 0, false)
+	return err
+}
+
+type liveRequest struct {
+	account       int64
+	limit         int
+	force         bool
+	validity, uid uint32
+	token         string
+	raw           []byte
+}
+
+func (l *Live) Headers(ctx context.Context, account int64) (domain.LiveMailbox, error) {
+	if account < 1 {
+		return domain.LiveMailbox{}, ErrLiveChanged
+	}
+	return l.run(ctx, 0, &liveRequest{account: account})
+}
+func (l *Live) Recent(ctx context.Context, account int64) (domain.LiveMailbox, error) {
+	if account < 1 {
+		return domain.LiveMailbox{}, ErrLiveChanged
+	}
+	return l.run(ctx, 0, &liveRequest{account: account, limit: 50})
+}
+func (l *Live) Read(ctx context.Context, id int64, limit int, force bool) (domain.LiveMailbox, error) {
+	return l.run(ctx, id, &liveRequest{limit: limit, force: force})
+}
+func (l *Live) Raw(ctx context.Context, id int64, validity, uid uint32, token string) ([]byte, error) {
+	if uid == 0 || validity == 0 || token == "" {
+		return nil, ErrLiveChanged
+	}
+	r := &liveRequest{validity: validity, uid: uid, token: token}
+	_, err := l.run(ctx, id, r)
+	return r.raw, err
+}
+func (l *Live) Trash(ctx context.Context, id int64, validity, uid uint32, token string) error {
+	if validity == 0 || uid == 0 || token == "" {
+		return ErrLiveChanged
+	}
+	_, err := l.run(ctx, id, &liveRequest{validity: validity, uid: uid, token: token, force: true})
+	return err
+}
+func liveScope(a domain.Account, b domain.Alias) liveKey {
+	return liveKey{account: a.ID, alias: b.ID, revision: sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q/%q/%q/%d/%d/%d/%d/%d", a.Email, a.IMAPUsername, a.IMAPHost, a.ReceiveMode, b.Address, a.MailboxConfigVersion, a.MailTransportVersion, a.UpdatedAt.UnixNano(), b.UpdatedAt.UnixNano(), b.CredentialVersion)))}
+}
+func liveToken(k liveKey, v, u uint32) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%v/%d/%d", k, v, u))))
+}
+func liveDirect(a domain.Account) bool {
+	mode := domain.NormalizeReceiveMode(a.ReceiveMode)
+	return a.Enabled && a.ReceiverID == nil && domain.NormalizeMailboxType(a.MailboxType) == domain.MailboxTypeICloud && (mode == domain.ReceiveModeIMAP || mode == domain.ReceiveModeNative) && !domain.UsesForwardedICloudIMAP(a)
+}
+func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.LiveMailbox, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	load := func() (domain.Alias, error) {
+		if r.account != 0 {
+			return domain.Alias{AccountID: r.account, Enabled: true}, nil
+		}
+		return l.repo.GetAlias(ctx, id)
+	}
+	initial, err := load()
+	if err != nil {
+		return out, err
+	}
+	err = l.slot(ctx, initial.AccountID, func() error {
+		b, e := load()
+		if e != nil {
+			return e
+		}
+		if !b.Enabled || initial.AccountID != b.AccountID || initial.Address != b.Address {
+			return ErrLiveChanged
+		}
+		a, e := l.repo.GetAccount(ctx, b.AccountID)
+		if e != nil {
+			return e
+		}
+		if !liveDirect(a) {
+			return domain.ErrReceiveModeUnconfigured
+		}
+		k := liveScope(a, b)
+		if r.uid != 0 && r.token != liveToken(k, r.validity, r.uid) {
+			return ErrLiveChanged
+		}
+		if r.force && r.uid == 0 {
+			l.cache.invalidate(a.ID)
+		}
+		hit := r.uid == 0 && l.cache.get(k, &out)
+		if hit && l.cachedBodies(k, &out, r.limit) {
+			return nil
+		}
+		known, e := l.repo.ListEnabledAliasesByAccount(ctx, a.ID)
+		if e != nil {
+			return e
+		}
+		aliases, e := prepareAliases(a, known, l.fetcher.MaxAliases)
+		if e != nil || id != 0 && !slices.Contains(aliases[domain.NormalizeEmail(b.Address)], id) {
+			return ErrLiveChanged
+		}
+		password := ""
+		if domain.NormalizeReceiveMode(a.ReceiveMode) != domain.ReceiveModeNative {
+			password, e = l.decrypt(a.ID, a.PasswordCiphertext)
+			if e != nil {
+				return ErrLiveUnavailable
+			}
+		}
+		a, s, e := l.fetcher.resolveIMAPSettings(ctx, a, password, l.fetcher.settings())
+		if e != nil {
+			return ErrLiveUnavailable
+		}
+		host, address, user, e := accountEndpoint(a)
+		if e != nil || !domain.IsDirectICloudIMAPHost(host) {
+			return ErrLiveUnavailable
+		}
+		client, _, release, e := l.acquire(ctx, a.ID, address, host, user, password, s)
+		if e != nil {
+			return ErrLiveUnavailable
+		}
+		write := r.uid != 0 && r.force
+		reuse := false
+		defer func() { release(reuse) }()
+		box, e := client.Select("INBOX", &imap.SelectOptions{ReadOnly: !write}).Wait()
+		if e != nil || box == nil || box.UIDValidity == 0 || box.UIDNext == 0 {
+			return ErrLiveUnavailable
+		}
+		s.targetAliasID = id
+		if r.uid != 0 {
+			if r.validity != box.UIDValidity || r.uid >= uint32(box.UIDNext) {
+				return ErrLiveChanged
+			}
+			if write {
+				s.allowWeakRecipientHeaders = false
+				s.targetAliasID = 0
+			}
+			found, e := fetchArchiveCandidateHeaders(client, []uint32{r.uid}, aliases, a, s)
+			if e != nil || len(found) != 1 || found[0].uid != r.uid || !slices.Equal(found[0].aliasIDs, []int64{id}) {
+				return ErrLiveChanged
+			}
+			if write {
+				current, e := l.repo.GetAlias(ctx, id)
+				if e != nil || !current.Enabled || current.AccountID != a.ID {
+					return ErrLiveChanged
+				}
+				original, e := l.repo.GetAccount(ctx, current.AccountID)
+				if e != nil || !liveDirect(original) || liveScope(original, current) != k {
+					return ErrLiveChanged
+				}
+				defer l.cache.invalidate(a.ID)
+				return moveLiveTrash(client, r.uid)
+			}
+			r.raw, e = liveRaw(client, r.uid, found[0].rawSize, s.maxMessageBytes)
+			reuse = e == nil
+			return e
+		}
+		if !hit || out.Validity != box.UIDValidity || out.Next != uint32(box.UIDNext) {
+			out, e = liveList(client, box, k, b.Address, host, aliases, a, s)
+			if e != nil {
+				return ErrLiveUnavailable
+			}
+			ttl := 15 * time.Second
+			if len(out.Messages) == 0 {
+				ttl = 5 * time.Second
+			}
+			l.cache.put(k, out, ttl)
+		}
+		if e = l.fetchBodies(client, k, &out, r.limit, s); e != nil {
+			l.cache.invalidate(a.ID)
+			return e
+		}
+		reuse = true
+		return nil
+	})
+	if err != nil {
+		return domain.LiveMailbox{}, err
+	}
+	return out, nil
+}
+func (l *Live) cachedBodies(k liveKey, out *domain.LiveMailbox, limit int) bool {
+	k.validity = out.Validity
+	for i := range min(len(out.Messages), limit) {
+		m := &out.Messages[i]
+		k.uid = m.UID
+		if !m.Oversized && !l.cache.get(k, &m.LatestMessage) {
+			return false
+		}
+	}
+	return true
+}
+func liveList(c *imapclient.Client, box *imap.SelectData, k liveKey, address, host string, aliases map[string][]int64, a domain.Account, s fetchSettings) (domain.LiveMailbox, error) {
+	out := domain.LiveMailbox{Validity: box.UIDValidity, Next: uint32(box.UIDNext)}
+	if box.NumMessages == 0 || box.UIDNext <= 1 {
+		return out, nil
+	}
+	var criteria imap.SearchCriteria
+	capRows := 100
+	if k.alias == 0 {
+		capRows = 50
+	} else {
+		criteria = aliasRecipientSearch(address, host)
+	}
+	criteria.UID = []imap.UIDSet{{{Start: 1, Stop: box.UIDNext - 1}}}
+	criteria.Not = []imap.SearchCriteria{{Flag: []imap.Flag{imap.FlagDeleted}}}
+	data, err := c.UIDSearch(&criteria, nil).Wait()
+	if err != nil {
+		return out, err
+	}
+	uids, err := validateArchiveUIDSearch(data.AllUIDs(), 0, out.Next-1)
+	if err != nil {
+		return out, err
+	}
+	if len(uids) == 0 {
+		return out, nil
+	}
+	out.Capped = len(uids) > capRows
+	candidates, err := fetchArchiveCandidateHeaders(c, uids[max(0, len(uids)-capRows):], aliases, a, s)
+	if err != nil {
+		return out, err
+	}
+	for _, item := range slices.Backward(candidates) {
+		if len(item.aliasIDs) == 0 {
+			continue
+		}
+		p := item.parsed
+		m := domain.LatestMessage{AliasID: item.aliasIDs[0], UIDValidity: out.Validity, UID: item.uid, MessageID: p.messageID, InternalDate: item.internalDate, HeaderDate: p.headerDate, From: p.from, To: p.to, CC: p.cc, Subject: p.subject, SyncedAt: time.Now().UTC()}
+		out.Messages = append(out.Messages, domain.LiveMessage{LatestMessage: m, Size: item.rawSize, Seen: item.upstreamSeen, Oversized: messageExceedsArchiveLimit(item.rawSize, s.maxMessageBytes), Token: liveToken(k, out.Validity, item.uid)})
+	}
+	return out, nil
+}
+func liveRaw(c *imapclient.Client, uid uint32, size int64, limit int) ([]byte, error) {
+	if size <= 0 || messageExceedsArchiveLimit(size, limit) {
+		return nil, ErrLiveUnavailable
+	}
+	cmd := c.Fetch(imap.UIDSetNum(imap.UID(uid)), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{{Peek: true}}})
+	defer cmd.Close()
+	var raw []byte
+	var got uint32
+	msg := cmd.Next()
+	if msg == nil {
+		return nil, ErrLiveChanged
+	}
+	for part := msg.Next(); part != nil; part = msg.Next() {
+		switch v := part.(type) {
+		case imapclient.FetchItemDataUID:
+			got = uint32(v.UID)
+		case imapclient.FetchItemDataBodySection:
+			if v.Literal == nil || v.Literal.Size() != size {
+				return nil, ErrLiveUnavailable
+			}
+			var err error
+			raw, err = io.ReadAll(io.LimitReader(v.Literal, size+1))
+			if err != nil {
+				return nil, ErrLiveUnavailable
+			}
+		}
+	}
+	if cmd.Next() != nil || cmd.Close() != nil || got != uid || int64(len(raw)) != size {
+		return nil, ErrLiveUnavailable
+	}
+	return raw, nil
+}
+func moveLiveTrash(c *imapclient.Client, uid uint32) error {
+	// go-imap otherwise emulates MOVE using EXPUNGE, which could purge unrelated mail.
+	if uid == 0 || !c.Caps().Has(imap.CapMove) {
+		return ErrLiveUnavailable
+	}
+	var options *imap.ListOptions
+	if c.Caps().Has(imap.CapSpecialUse) {
+		options = &imap.ListOptions{SelectSpecialUse: true}
+	}
+	list := c.List("", "*", options)
+	trash := ""
+	for m := list.Next(); m != nil; m = list.Next() {
+		if m.Mailbox != "" && slices.Contains(m.Attrs, imap.MailboxAttrTrash) && !slices.Contains(m.Attrs, imap.MailboxAttrNoSelect) && !strings.EqualFold(m.Mailbox, "INBOX") {
+			if trash != "" && trash != m.Mailbox {
+				list.Close()
+				return ErrLiveUnavailable
+			}
+			trash = m.Mailbox
+		}
+	}
+	if list.Close() != nil || trash == "" {
+		return ErrLiveUnavailable
+	}
+	if _, err := c.Move(imap.UIDSetNum(imap.UID(uid)), trash).Wait(); err != nil {
+		return ErrLiveUnavailable
+	}
+	return nil
+}
+
+// Batch missing UIDs, parsing each literal as it arrives. Neither raw MIME
+// nor attachment bytes enter the cache or the archive staging directory.
+func (l *Live) fetchBodies(c *imapclient.Client, k liveKey, box *domain.LiveMailbox, limit int, s fetchSettings) error {
+	k.validity = box.Validity
+	var set imap.UIDSet
+	pending := map[uint32]*domain.LiveMessage{}
+	for i := range min(limit, len(box.Messages)) {
+		m := &box.Messages[i]
+		k.uid = m.UID
+		if m.Oversized || l.cache.get(k, &m.LatestMessage) {
+			continue
+		}
+		pending[m.UID] = m
+		set.AddNum(imap.UID(m.UID))
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	cmd := c.Fetch(set, &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{{Peek: true}}})
+	defer cmd.Close()
+	for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
+		var uid uint32
+		var content domain.ArchivedMessage
+		var size int64
+		for part := msg.Next(); part != nil; part = msg.Next() {
+			switch v := part.(type) {
+			case imapclient.FetchItemDataUID:
+				uid = uint32(v.UID)
+			case imapclient.FetchItemDataBodySection:
+				if size != 0 || v.Literal == nil || v.Literal.Size() <= 0 || v.Literal.Size() > int64(s.maxMessageBytes) {
+					return ErrLiveUnavailable
+				}
+				size = v.Literal.Size()
+				parsed, err := parseMIMEMessageReader(v.Literal, size, defaultMIMELimits(int64(s.maxBodyBytes), int64(s.maxParsedMessageBytes)))
+				if _, e := io.Copy(io.Discard, v.Literal); e != nil || applyParsedArchiveResult(&content, parsed, err) != nil {
+					return ErrLiveUnavailable
+				}
+			}
+		}
+		m := pending[uid]
+		if m == nil || size == 0 || m.Size != size {
+			return ErrLiveChanged
+		}
+		delete(pending, uid)
+		m.TextBody, m.HTMLBody, m.Attachments, m.BodyTruncated = content.TextBody, content.HTMLBody, content.Attachments, content.BodyTruncated
+		k.uid = uid
+		l.cache.put(k, m.LatestMessage, 5*time.Minute)
+	}
+	if cmd.Close() != nil || len(pending) > 0 {
+		return ErrLiveChanged
+	}
+	return nil
+}

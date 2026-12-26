@@ -44,11 +44,6 @@ docker compose -f compose.yaml -f compose.build.yaml config -q
 4. **脱敏红线**：严禁提交任何 `.env`、真实 Apple 账号、测试邮箱（请统一使用 `@example.com`）、Cookie、密钥、证书、私人域名、宿主机绝对路径或 `.local/` 运维产物。
 5. **许可与溯源**：请勿向仓库引入未经授权或与本项目兼容策略冲突的第三方代码，参考规则见 [NOTICE.md](NOTICE.md) 与 [`docs/LICENSES_INVENTORY.md`](docs/LICENSES_INVENTORY.md)。
 
-## 社区交流
-
-- **QQ 交流群**：`1105888476` · [加入 QQ 群](https://qm.qq.com/q/6KWBNKKDEk)
-- **Telegram 交流群**：[加入 Telegram 群](https://t.me/+gvFwlbwqkCo2YWI1)
-
 ---
 
 ## English

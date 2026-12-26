@@ -206,6 +206,16 @@ func sanitizeLatestMessageText(message *domain.LatestMessage) {
 }
 
 func (s *Store) GetLatestMessage(ctx context.Context, aliasID int64) (domain.LatestMessage, error) {
+	if s.Live != nil {
+		box, err := s.Live.Read(ctx, aliasID, 1, false)
+		if err != nil {
+			return domain.LatestMessage{}, err
+		}
+		if len(box.Messages) == 0 {
+			return domain.LatestMessage{}, ErrNotFound
+		}
+		return box.Messages[0].LatestMessage, nil
+	}
 	return scanLatestMessage(s.queryRowContext(ctx,
 		`SELECT `+latestMessageColumns+` FROM latest_messages WHERE alias_id = ?`, aliasID,
 	))

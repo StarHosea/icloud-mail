@@ -13,7 +13,7 @@ import (
 )
 
 const maxPooledAccounts = 128
-const pooledConnectionTTL = 10 * time.Minute
+const pooledConnectionTTL = 4 * time.Minute
 const latencySamples = 256
 
 var ErrConnectionPoolBusy = connectionPoolBusyError{}
@@ -118,7 +118,7 @@ func (p *connectionPool) acquire(id int64, pin bool) (*activeConnection, error) 
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
-		tick := time.NewTicker(pooledConnectionTTL)
+		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
 			select {

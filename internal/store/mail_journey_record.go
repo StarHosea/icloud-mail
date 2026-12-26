@@ -100,6 +100,9 @@ func (s *Store) RecordMailJourneyClientPicked(_ context.Context, messageID, acco
 }
 
 func (s *Store) RecordMailJourneyClientPickedBatch(ids []int64, accountID, aliasID int64, at time.Time, detail string) {
+	if s.Live != nil {
+		return
+	}
 	if len(ids) == 0 || accountID < 1 || aliasID < 1 {
 		return
 	}
@@ -118,6 +121,9 @@ func (s *Store) RecordMailJourneyClientPickedBatch(ids []int64, accountID, alias
 // RecordMailJourneyOTPPicked only marks messages present in the actual response,
 // including sender/time filters and the latest-only response mode.
 func (s *Store) RecordMailJourneyOTPPicked(aliasID int64, records []domain.OTPRecord, at time.Time) {
+	if s.Live != nil {
+		return
+	}
 	if len(records) == 0 {
 		return
 	}
@@ -134,6 +140,9 @@ func (s *Store) RecordMailJourneyOTPPicked(aliasID int64, records []domain.OTPRe
 }
 
 func (s *Store) RecordMailJourneyLatestPicked(aliasID int64, message domain.LatestMessage, at time.Time) {
+	if s.Live != nil {
+		return
+	}
 	validity, uid, internalDate, messageID := message.UIDValidity, message.UID, message.InternalDate, message.MessageID
 	s.enqueueMailJourney(func(ctx context.Context) {
 		var id, accountID int64

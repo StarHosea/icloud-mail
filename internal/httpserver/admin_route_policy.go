@@ -238,9 +238,11 @@ func adminResourceRoutePolicy(method, route string) adminResourcePolicy {
 
 func adminResourceAliasPolicy(method, suffix string) adminResourcePolicy {
 	switch method + " " + suffix {
+	case "POST /messages/trash":
+		return adminPolicy(adminPermissionManageAccount)
 	case "GET ", "HEAD ":
 		return adminResourcePolicy{permissions: []string{adminPermissionView, adminPermissionManageKeys}}
-	case "GET /messages", "HEAD /messages":
+	case "GET /messages", "HEAD /messages", "GET /messages/attachment":
 		return adminResourcePolicy{permissions: []string{adminPermissionView}}
 	case "POST /rotate-key", "POST /rotate-credentials":
 		return adminPolicy(adminPermissionManageKeys)

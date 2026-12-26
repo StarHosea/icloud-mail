@@ -127,7 +127,7 @@ docker compose -f compose.yaml -f compose.offline.yaml up -d --no-build --pull n
 
 - 落地多层稳定性与独立虚拟设备自动生成、两跳链式代理与五维出口体检、Safari TLS 仿生与一键 `stdlib` 回退、Sidecar 网络围栏与持久化级联熔断、一键全局急停；修复家庭组退出/移出、入组共享存储确认、跨区分区误杀及 HME 原生转发 421 自动换新自愈，手动创建完全豁免预热与本地 429 冷却限制。
 - 打通启用主号自动入池与全站邮箱池/意图/计费/运维统计口径统一，完成液态玻璃 60fps 渲染优化与密钥轮换向导第 4 步弹窗溢出修复。
-- 接入中英双语官方 QQ 群与 Telegram 交流群入口并彻底移除第三方推广；统一全版本 `MIT-style + No Anthropic / No Claude` v1.1 限制许可声明，补齐 `SECURITY.md`、`CONTRIBUTING.md`、GitHub Issue/PR 模板、CI 自动检查与全球默认镜像源配置。
+- 统一全版本 `MIT-style + No Anthropic / No Claude` v1.1 限制许可声明，补齐 `SECURITY.md`、`CONTRIBUTING.md`、GitHub Issue/PR 模板、CI 自动检查与全球默认镜像源配置。
 
 ### v0.3.0-rc.1（2026-12-19 · 预发布候选版）
 

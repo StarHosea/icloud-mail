@@ -58,6 +58,8 @@ type Config struct {
 	PollInterval               time.Duration
 	IMAPIdleEnabled            bool
 	MailOnDemandOnly           bool
+	MailStorage                string
+	MailCacheMiB               int
 	IMAPFallbackInterval       time.Duration
 	IMAPTimeout                time.Duration
 	SyncTimeout                time.Duration
@@ -280,6 +282,13 @@ func Load() (Config, error) {
 	}
 	if cfg.IMAPIdleEnabled, err = envBool("ICLOUD_API_IMAP_IDLE_ENABLED", true); err != nil {
 		return Config{}, err
+	}
+	cfg.MailStorage = env("ICLOUD_API_MAIL_STORAGE", "memory")
+	if cfg.MailStorage != "memory" && cfg.MailStorage != "archive" {
+		return cfg, fmt.Errorf("ICLOUD_API_MAIL_STORAGE must be memory or archive")
+	}
+	if cfg.MailCacheMiB, err = envInt("ICLOUD_API_MAIL_CACHE_MIB", 128); err != nil || cfg.MailCacheMiB < 1 || cfg.MailCacheMiB > 4096 {
+		return cfg, fmt.Errorf("ICLOUD_API_MAIL_CACHE_MIB must be 1..4096")
 	}
 	if cfg.MailOnDemandOnly, err = envBool("ICLOUD_API_MAIL_ON_DEMAND_ONLY", true); err != nil {
 		return Config{}, err

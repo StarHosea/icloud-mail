@@ -152,16 +152,24 @@ func (s *Store) PrepareWebhookDelivery(ctx context.Context, d PoolWebhookDeliver
 		}
 		return nil, err
 	}
+	persisted := string(body)
+	memory := s.Live != nil && d.AliasID > 0
+	if memory {
+		persisted = "{}"
+	}
 	res, err := s.txExecContext(ctx, tx, `UPDATE webhook_deliveries SET target_url=?,
 	payload_json=CASE WHEN payload_json='{}' THEN ? ELSE payload_json END,
 	attempt_count=attempt_count+1,claim_token=?,status='pending',duration_ms=0
 	WHERE id=? AND EXISTS (SELECT 1 FROM pool_webhook_deliveries d WHERE d.id=? AND d.status='sending' AND d.claim_token=?)`,
-		redactWebhookURL(d.WebhookURL), string(body), d.ClaimToken, d.ID, d.ID, d.ClaimToken)
+		redactWebhookURL(d.WebhookURL), persisted, d.ClaimToken, d.ID, d.ID, d.ClaimToken)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return nil, ErrWebhookReplayConflict
+	}
+	if memory {
+		return body, tx.Commit()
 	}
 	var payload string
 	if err = s.txQueryRowContext(ctx, tx, `SELECT payload_json FROM webhook_deliveries WHERE id=?`, d.ID).Scan(&payload); err != nil {

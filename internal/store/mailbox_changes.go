@@ -29,6 +29,9 @@ func (s *Store) ListPublicMailboxMessages(ctx context.Context, aliasID int64, li
 // UIDVALIDITY, and UIDNEXT from one repeatable-read snapshot for a consistent
 // IMAP response.
 func (s *Store) ListPublicMailboxMessagesSnapshot(ctx context.Context, aliasID int64, limit int) ([]domain.ArchivedMailboxMessage, map[uint32]bool, uint32, uint32, error) {
+	if s.Live != nil {
+		return s.liveSnapshot(ctx, aliasID)
+	}
 	if aliasID < 1 || limit < 1 {
 		return nil, nil, 0, 0, ErrPoolInput
 	}

@@ -54,6 +54,9 @@ type inboxSuggestItemDTO struct {
 }
 
 type inboxMessageDTO struct {
+	CanTrash            bool                  `json:"can_trash,omitempty"`
+	UIDValidity         uint32                `json:"uid_validity,omitempty"`
+	TrashToken          string                `json:"trash_token,omitempty"`
 	ID                  int64                 `json:"id"`
 	MailboxUID          uint32                `json:"mailbox_uid"`
 	MessageID           string                `json:"message_id"`

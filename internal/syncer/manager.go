@@ -150,6 +150,10 @@ type syncFlowSnapshot struct {
 }
 
 type Manager struct {
+	Live interface {
+		Warm(context.Context, int64) error
+		Invalidate(context.Context, int64) error
+	}
 	repo   Repository
 	cipher CredentialCipher
 	// DecryptAccountPassword optionally binds account IMAP password decryption to accountID.

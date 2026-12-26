@@ -17,14 +17,6 @@
     <p v-if="requestId" class="request-alert__id">
       {{ tt("请求编号：", "Request ID: ") }}<code class="lg-tabular">{{ requestId }}</code>
     </p>
-    <div v-if="showCommunityHelp" class="request-alert__help">
-      <button type="button" class="request-alert__help-btn" @click="copyErrorDiagnostic">
-        {{ t("community.alertCopyDiag") }}
-      </button>
-      <button type="button" class="request-alert__help-btn request-alert__help-btn--accent" @click="openErrorCommunity">
-        {{ t("community.alertAskGroup") }}
-      </button>
-    </div>
     <div v-if="$slots.default" class="request-alert__actions">
       <slot />
     </div>
@@ -32,12 +24,9 @@
 </template>
 
 <script setup>
-import { ElMessage } from "element-plus";
 import { computed } from "vue";
-import { useCommunityDialog } from "../composables/useCommunityDialog.js";
 import { useI18n } from "../i18n/index.js";
-import { copyText } from "../utils/clipboard.js";
-import { buildRedactedDiagnosticText, redactEndpointUrl, redactSensitiveText } from "../utils/communityDiag.js";
+import { redactEndpointUrl, redactSensitiveText } from "../utils/communityDiag.js";
 import { resolveActionableApiErrorMessage } from "../utils/twoFactorCopy.js";
 
 const props = defineProps({
@@ -49,8 +38,7 @@ const props = defineProps({
 });
 
 defineEmits(["close"]);
-const { locale, t, tt } = useI18n();
-const { openCommunityDialog } = useCommunityDialog();
+const { t, tt } = useI18n();
 
 const displayMessage = computed(
   () =>
@@ -82,33 +70,13 @@ const diagnosticSummary = computed(() => {
 });
 const visible = computed(() => Boolean(props.message || props.error));
 const alertRole = computed(() => props.type === "error" || props.type === "warning" ? "alert" : "status");
-const showCommunityHelp = computed(
-  () => (props.type === "error" || props.type === "warning") && Boolean(props.error || requestId.value),
-);
 
-function buildErrorDiag() {
-  return buildRedactedDiagnosticText({
-    routePath: typeof window !== "undefined" ? window.location.pathname : "",
-    locale: locale.value,
-    httpStatus: props.error?.status ? String(props.error.status) : "",
-    requestId: requestId.value,
-    diagnosticDetails: diagnosticSummary.value,
-    summary: displayMessage.value,
-  });
-}
 
-async function copyErrorDiagnostic() {
-  const ok = await copyText(buildErrorDiag());
-  if (ok) ElMessage.success(t("community.diagCopied"));
-  else ElMessage.warning(t("community.copyFailed"));
-}
 
-function openErrorCommunity() {
-  openCommunityDialog({
-    source: "request-alert",
-    diagnosticText: buildErrorDiag(),
-  });
-}
+
+
+
+
 </script>
 
 <style scoped>

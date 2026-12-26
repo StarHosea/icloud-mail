@@ -24,14 +24,7 @@ func (s *Server) publicInboxViewPage(c *gin.Context) {
 
 	lang := resolvePublicPageLocale(c.Request)
 	isEn := lang == "en-US"
-	if _, err := loadVerifiedCommunity(); err != nil {
-		title, desc := "邮件服务暂不可用", "社区完整性校验未通过，请稍后重试。"
-		if isEn {
-			title, desc = "Mail Service Temporarily Unavailable", "Community integrity verification failed. Please try again later."
-		}
-		c.Data(http.StatusServiceUnavailable, "text/html; charset=utf-8", renderPublicInboxErrorHTMLForLang(lang, title, desc, c.Request.URL.RawQuery))
-		return
-	}
+
 	values, queryErr := url.ParseQuery(c.Request.URL.RawQuery)
 	token, valid := publicInboxCredential(c.Request)
 	if queryErr != nil || !valid {
@@ -140,28 +133,6 @@ const publicBrandIconLinks = `<link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">`
 
-func renderPublicWebmailCommunityBar(lang string) string {
-	info, err := loadVerifiedCommunity()
-	if err != nil {
-		return ""
-	}
-	isEn := lang == "en-US"
-	lead := "官方社区 · 获取更新与对接脚本："
-	qqLabel := "QQ 群 " + info.QQNumber + " ↗"
-	tgLabel := "Telegram 群 ↗"
-	if isEn {
-		lead = "Official Community · Updates & Scripts:"
-		qqLabel = "QQ Group " + info.QQNumber + " ↗"
-		tgLabel = "Telegram Group ↗"
-	}
-	return `<footer class="wm-community-bar" data-optical-row="1" aria-label="Official Community">` +
-		`<span class="wm-community-bar__lead">` + html.EscapeString(lead) + `</span>` +
-		`<div class="wm-community-bar__links">` +
-		`<a class="wm-community-link wm-community-link--qq" href="` + html.EscapeString(info.QQUrl) + `" target="_blank" rel="noopener noreferrer">` + html.EscapeString(qqLabel) + `</a>` +
-		`<a class="wm-community-link wm-community-link--tg" href="` + html.EscapeString(info.TGUrl) + `" target="_blank" rel="noopener noreferrer">` + html.EscapeString(tgLabel) + `</a>` +
-		`</div></footer>`
-}
-
 func renderPublicInboxErrorHTMLForLang(lang, title, description, rawQuery string) []byte {
 	isEn := lang == "en-US"
 	htmlLang := "zh-CN"
@@ -182,7 +153,6 @@ func renderPublicInboxErrorHTMLForLang(lang, title, description, rawQuery string
 		`<main class="wm-app"><section class="wm-reader lg-platter-card lg-tier-2"><div class="wm-empty"><h1 class="wm-empty__title">` +
 		html.EscapeString(title) + `</h1><p class="wm-empty__desc">` +
 		html.EscapeString(description) + `</p>` + langLink + `</div></section>` +
-		renderPublicWebmailCommunityBar(lang) +
 		`</main></body></html>`)
 }
 
@@ -393,7 +363,6 @@ func renderPublicInboxHTMLForLang(
 		buf.WriteString(`</div>`)
 	}
 	buf.WriteString(`</section>`)
-	buf.WriteString(renderPublicWebmailCommunityBar(lang))
 	buf.WriteString(`<div id="toast" class="wm-toast" data-optical-row="1" hidden></div></div></div></body></html>`)
 	return buf.Bytes()
 }

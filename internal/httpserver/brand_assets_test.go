@@ -26,7 +26,7 @@ func TestBrandAssetRoutes(t *testing.T) {
 		adminSPA: &adminSPA{
 			index: []byte("<html>SPA fallback</html>"),
 			assets: fstest.MapFS{
-				"index-abc.js": &fstest.MapFile{Data: []byte(expectedCommunityFNV32 + " COMMUNITY_INTEGRITY_FAILED")},
+				"index-abc.js": &fstest.MapFile{Data: []byte("index asset")},
 			},
 		},
 	}

@@ -97,56 +97,7 @@
         :stagger-index="1"
         @run-gc="runArchiveGc"
       />
-      <aside
-        v-if="showCommunityBanner"
-        class="lg-crystal-panel lg-conic-rim cockpit-community-strip"
-        :aria-label="t('community.dashboardTitle')"
-      >
-        <div class="cockpit-community-strip__copy">
-          <span class="lg-badge lg-badge--info">{{ t("community.loginCardBadge") }}</span>
-          <div class="cockpit-community-strip__text">
-            <strong>{{ t("community.dashboardTitle") }}</strong>
-            <span>{{ t("community.dashboardDesc") }}</span>
-          </div>
-        </div>
-        <div class="cockpit-community-strip__actions">
-          <a
-            class="cockpit-community-pill cockpit-community-pill--qq lg-motion-press"
-            :href="community.qq.url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <span class="lg-tabular">QQ {{ community.qq.number }}</span>
-            <span aria-hidden="true">↗</span>
-          </a>
-          <a
-            class="cockpit-community-pill cockpit-community-pill--tg lg-motion-press"
-            :href="community.telegram.url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <span>Telegram</span>
-            <span aria-hidden="true">↗</span>
-          </a>
-          <button
-            type="button"
-            class="cockpit-community-pill cockpit-community-pill--ghost lg-motion-press"
-            @click="openCommunityDialog({ source: 'dashboard' })"
-          >
-            {{ t("community.loginScanBtn") }}
-          </button>
-          <button
-            v-if="accounts.total > 0"
-            type="button"
-            class="cockpit-community-strip__close"
-            :title="t('community.dashboardDismiss')"
-            :aria-label="t('community.dashboardDismiss')"
-            @click="dismissCommunityBanner"
-          >
-            ×
-          </button>
-        </div>
-      </aside>
+
       <div
         id="cockpit-priority-section"
         ref="prioritySectionRef"
@@ -258,9 +209,7 @@ import { reportIslandActivity } from "../stores/activityIsland.js";
 import { setPendingApprovalNotificationCount } from "../stores/notifications.js";
 import { COCKPIT_STREAM_STATES, useRealtimeCockpitStream } from "../composables/cockpit/useRealtimeCockpitStream.js";
 import { useApprovalViewAutoRefresh } from "../composables/useApprovalRealtimeSync.js";
-import { useCommunityDialog } from "../composables/useCommunityDialog.js";
 import { buildCapabilityHeatmap, vLiquidSpecular } from "../composables/useLiquidMotion.js";
-import { getCommunityConfig } from "../config/community.js";
 import { useI18n } from "../i18n/index.js";
 import { useAuth } from "../stores/auth.js";
 import { createActionLock, createLatestRequestGate } from "../utils/asyncState.js";
@@ -283,27 +232,7 @@ const PAGE_PROBE_LIMIT = 8;
 const router = useRouter();
 const auth = useAuth();
 const { locale, t, tt } = useI18n();
-const { openCommunityDialog } = useCommunityDialog();
-const community = getCommunityConfig();
-const COMMUNITY_MUTE_KEY = "icloud_community_banner_mute_until";
-function isCommunityBannerMuted() {
-  try {
-    const until = Number(globalThis.localStorage?.getItem(COMMUNITY_MUTE_KEY) || 0);
-    return Number.isFinite(until) && until > Date.now();
-  } catch {
-    return false;
-  }
-}
-const communityBannerMuted = ref(isCommunityBannerMuted());
-const showCommunityBanner = computed(() => accounts.value.total === 0 || !communityBannerMuted.value);
-function dismissCommunityBanner() {
-  communityBannerMuted.value = true;
-  try {
-    globalThis.localStorage?.setItem(COMMUNITY_MUTE_KEY, String(Date.now() + 14 * 86_400_000));
-  } catch {
-    // ignore storage errors
-  }
-}
+
 const canManageGlobalAccount = computed(() => auth.canAccount(0, "manage_account"));
 
 const summary = shallowRef(null);
@@ -929,88 +858,4 @@ onBeforeUnmount(() => {
 .cockpit-antiban-banner__content strong { font-size: 13.5px; font-weight: 700; }
 .cockpit-antiban-banner__meta { font-size: 12.5px; opacity: 0.92; }
 .cockpit-antiban-banner__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.cockpit-community-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  padding: 12px 16px;
-  border-radius: 14px;
-}
-.cockpit-community-strip__copy {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-  min-width: 0;
-  flex: 1 1 320px;
-}
-.cockpit-community-strip__text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.cockpit-community-strip__text strong {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--lg-text-strong, var(--text));
-}
-.cockpit-community-strip__text span {
-  font-size: 12.5px;
-  color: var(--lg-text-subtle, var(--text-secondary));
-}
-.cockpit-community-strip__actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.cockpit-community-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 650;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  border: 1px solid transparent;
-}
-.cockpit-community-pill--qq {
-  background: linear-gradient(135deg, #007aff 0%, #0284c7 100%);
-  color: #ffffff;
-}
-.cockpit-community-pill--tg {
-  background: linear-gradient(135deg, #229ed9 0%, #0ea5e9 100%);
-  color: #ffffff;
-}
-.cockpit-community-pill--ghost {
-  background: var(--lg-chip-glass-bg, var(--lg-row-bg));
-  border-color: var(--lg-chip-glass-rim, var(--lg-row-border));
-  color: var(--lg-text-strong, var(--text));
-}
-.cockpit-community-pill:hover { filter: brightness(1.06); }
-.cockpit-community-strip__close {
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  border: 1px solid var(--lg-row-border, var(--border));
-  background: transparent;
-  color: var(--lg-text-subtle, var(--text-secondary));
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-}
-.cockpit-community-strip__close:hover {
-  color: var(--lg-text-strong, var(--text));
-  background: var(--lg-row-bg);
-}
-@media (max-width: 1240px) { .cockpit-workbench { grid-template-columns: minmax(0, 1fr); } }
-@media screen and (max-width: 1100px) { .cockpit-ambient { display: none !important; background: none !important; } }
-@media (max-width: 680px) { .cockpit-masthead { padding: 12px 16px; } }
 </style>

@@ -166,6 +166,8 @@ func (s *Server) registerAdminAPIRoutes(api *gin.RouterGroup) {
 	protected.POST("/aliases/:id/reveal", s.adminAPIRevealAliasCredentials)
 	protected.GET("/aliases/:id/messages", s.adminAPIAliasMessages)
 	protected.POST("/aliases/:id/messages/sync", s.adminAPISyncAliasMessages)
+	protected.POST("/aliases/:id/messages/trash", s.adminTrashMessage)
+	protected.GET("/aliases/:id/messages/attachment", s.adminAttachment)
 	protected.POST("/aliases/:id/rotate-key", s.adminAPIRotateAliasKey)
 	protected.POST("/aliases/:id/rotate-credentials", s.adminAPIRotateAliasCredentials)
 	protected.PATCH("/aliases/:id", s.adminAPIUpdateAlias)

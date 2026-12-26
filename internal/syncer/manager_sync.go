@@ -451,6 +451,9 @@ func (m *Manager) executeAccountSync(
 }
 
 func (m *Manager) syncAccountWithTrigger(ctx context.Context, accountID int64, trigger domain.MailboxSyncTrigger) error {
+	if m.Live != nil {
+		return m.Live.Invalidate(ctx, accountID)
+	}
 	seed := m.newSyncFlowSeed()
 	waiting := m.ensureProgress(
 		accountID,
@@ -479,6 +482,9 @@ func (m *Manager) syncAccountWithTrigger(ctx context.Context, accountID int64, t
 // lifetime. Pending batches continue until the account catches up or the
 // worker context ends.
 func (m *Manager) QueueAccountSync(ctx context.Context, accountID int64) error {
+	if m.Live != nil {
+		return m.Live.Invalidate(ctx, accountID)
+	}
 	if ctx == nil {
 		return errors.New("manual sync context must not be nil")
 	}
@@ -602,6 +608,9 @@ func (m *Manager) waitForManualJobs() {
 }
 
 func (m *Manager) SyncAccount(ctx context.Context, accountID int64) error {
+	if m.Live != nil {
+		return m.Live.Invalidate(ctx, accountID)
+	}
 	seed := m.newSyncFlowSeed()
 	waiting := m.ensureProgress(
 		accountID,

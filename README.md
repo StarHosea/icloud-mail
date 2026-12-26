@@ -11,8 +11,6 @@
 [快速部署](#快速部署) · [可选虚拟设备](#可选增强虚拟设备边车sidecar) · [API 示例](#常用接口示例) · [进阶文档](#进阶文档) · [更新日志](CHANGELOG.md)
 
 [![Releases](https://img.shields.io/badge/Release-v0.3.0--rc.10-0ea5e9?style=flat-square)](https://github.com/t508708/icloud-mail/releases)
-[![QQ 交流群](https://img.shields.io/badge/QQ%20群-1105888476-2563eb?style=flat-square)](https://qm.qq.com/q/6KWBNKKDEk)
-[![Telegram](https://img.shields.io/badge/Telegram-官方交流群-0284c7?style=flat-square)](https://t.me/+gvFwlbwqkCo2YWI1)
 
 </div>
 
@@ -177,12 +175,9 @@ curl -X POST https://HOST/api/v1/pool/claim \
 
 ---
 
-## 社区与致谢
-
-- **官方 QQ 交流群**：**1105888476** · [一键加入](https://qm.qq.com/q/6KWBNKKDEk)
-- **官方 Telegram 群**：[点击加入](https://t.me/+gvFwlbwqkCo2YWI1)（新版本动态 · Python / Node 现成对接脚本 · 部署交流）
+## 致谢
 - **友情开源项目**：**[auto-team](https://github.com/DaiXuYQ/auto-team)** — Team 空间与 Free 账号池轻量管理工具
-- **社区致谢**：感谢 **[LINUX DO](https://linux.do)** 社区的支持与启发
+- 感谢 **[LINUX DO](https://linux.do)** 社区的支持与启发
 
 ---
 

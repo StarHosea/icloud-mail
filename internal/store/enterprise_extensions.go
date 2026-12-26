@@ -258,6 +258,9 @@ func (s *Store) ListAliasOTPsFiltered(
 	if limit < 1 || limit > maxOTPHistory {
 		limit = maxOTPHistory
 	}
+	if s.Live != nil {
+		return s.liveOTPs(ctx, aliasID, rootAddress, filter, limit)
+	}
 	tag := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(filter.Tag, "+")))
 
 	afterTS := int64(0)

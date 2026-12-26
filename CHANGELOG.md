@@ -73,7 +73,7 @@
 - **邮件归档与元数据自动清理策略、自愈止损隔离及运行安全加固**：新增持久化 `mail_archive_policy`（`PUT /{admin_path}/api/v1/system/resource-governance/policy` 及中英双语资源治理配置面板），支持独立单飞后台维护循环、零锁表局部索引清理已淘汰全文正文（保留检索索引与每别名保底条数）、终态批量任务与待归属记录清理及多层递归孤儿 `.eml` 安全回收；修复 `account_self_heal` 失败上限与瞬态退避，对自动创建与低优快照实施无死锁隔离并在凭据/会话恢复后自动解锁；落地按需纯 Web 闲置账号三处联动静默与无原生 Provider 空库 10 分钟自适应休眠退避；新增启动期敏感密钥文件 `0600` 兼容巡检（`:ro` 卷与只读 worker 降级 `WARN`，支持 `ICLOUD_API_STRICT_SECRET_PERMS` 强校验）、`/admin/operators` 与 `/admin/grants` 双入口共享防垂直提权校验、独立用户名错密限流与分页友好凭据导出限流、统一 `ICLOUD_API_DB_MAX_OPEN_CONNS` 连接上限透传、IMAP 静默跳过可观测日志及出站轮询随机抖动。
 - **邮箱池自动入池与全站统计口径统一**：打通启用主号默认自动入池补入与项目级实时可用/已用/历史累计全景统计；对齐邮箱池、意图取号、计费对账、运营概览与运维监控指标口径，消除“已入池/未入池”与“按需领号”废弃统计漂移。
 - **液态玻璃 60fps 渲染性能优化与界面修复**：保留 Liquid Glass 视觉质感并大幅降低合成层与滚动开销，修复密钥轮换向导第 4 步弹窗溢出问题。
-- **社区渠道集成、限制许可声明与发布规范化**：新增中英双语官方 QQ 群与 Telegram 交流群入口并移除第三方推广链接；统一同步全版本 `MIT-style + No Anthropic / No Claude` v1.1 限制许可声明（`LICENSE` / `NOTICE.md` / `README*.md`）；统一 `Dockerfile` / `compose.build.yaml` 全球默认软件源，补齐 `compose.yaml` 与 `.env.example` 环境变量透传契约，完善 `SECURITY.md`、`CONTRIBUTING.md`、GitHub Issue/PR 模板与 CI 自动化检查工作流。
+- **限制许可声明与发布规范化**：统一同步全版本 `MIT-style + No Anthropic / No Claude` v1.1 限制许可声明（`LICENSE` / `NOTICE.md` / `README*.md`）；统一 `Dockerfile` / `compose.build.yaml` 全球默认软件源，补齐 `compose.yaml` 与 `.env.example` 环境变量透传契约，完善 `SECURITY.md`、`CONTRIBUTING.md`、GitHub Issue/PR 模板与 CI 自动化检查工作流。
 
 ## v0.3.0-rc.1 - 2026-12-19
 
@@ -206,7 +206,7 @@
 
 - 目录同步以 Apple 当前完整目录为准，清理远端已不存在的本地地址和池成员，保留关闭后的租约历史；后台只显示正常邮箱数量。目录读取异常时不按空目录清理。
 - 处理长期待确认地址阻塞后续创建的问题，保护新近未确认地址和同步期间新增的地址。
-- 整理中英文 README、部署说明和文档入口，保留社区信息、原作者鸣谢及许可说明。
+- 整理中英文 README、部署说明和文档入口，保留原作者鸣谢及许可说明。
 
 ### 部署与升级
 
@@ -365,7 +365,7 @@
 - 新增 GitHub Actions 容器发布流程：`main` 自动更新 `latest`，正式版本标签同步发布对应版本镜像与提交短标签，镜像包含来源、版本和 revision 元数据。
 - 将本地源码构建拆分到 `compose.build.yaml`；README、交付文档和宝塔单文件流程默认使用 `docker compose pull`，历史离线包继续使用 `compose.offline.yaml`。
 - GitHub 仓库迁移为独立仓库；保留完整 Git 历史、`mangobubu/icloud-api` 上游来源、许可现状说明和原 fork 归档地址。
-- 后台侧栏及移动抽屉增加 QQ 群 `1105888476` 入口，README 同步提供官方一键加群链接。
+
 - 验证包含 240 项前端与发布元数据测试、Compose 三种部署路径、Actions 静态检查、GHCR 匿名拉取、多架构清单和本机 `latest` 升级健康检查。
 
 完整源码比较：[v0.2.1...v0.2.2](https://github.com/t508708/icloud-mail/compare/v0.2.1...v0.2.2)。

@@ -410,6 +410,7 @@ const (
 )
 
 type ArchivedMailboxMessage struct {
+	LiveToken     string `json:"-"`
 	ID            int64
 	AliasID       int64
 	MailboxUID    uint32

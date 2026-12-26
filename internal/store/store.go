@@ -53,6 +53,7 @@ const (
 
 // Store owns the application's persistence layer.
 type Store struct {
+	Live                                LiveReader
 	runtimeInstanceID                   string
 	stopRuntime                         func() error
 	operationalEvents                   atomic.Pointer[events.Bus]

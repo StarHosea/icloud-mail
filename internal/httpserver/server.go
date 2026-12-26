@@ -121,8 +121,6 @@ type Server struct {
 	allowInsecureWebhookTest    bool
 	oauthTokenHash              []byte
 	oauthTokenConfigured        bool
-	communityInfo               verifiedCommunityInfo
-	communityOK                 atomic.Bool
 }
 
 // SetHMESyncService configures Apple Hide My Email authentication and
@@ -413,18 +411,14 @@ func loadAdminSPA(webRoot string) (*adminSPA, error) {
 }
 
 func (s *Server) Router() (*gin.Engine, error) {
-	if err := s.initCommunityGuard(); err != nil {
-		return nil, fmt.Errorf("服务完整性校验失败: %w", err)
-	}
 	gin.SetMode(s.cfg.GinMode)
 	router := gin.New()
 	if err := router.SetTrustedProxies(s.cfg.TrustedProxies); err != nil {
 		return nil, fmt.Errorf("配置受信代理: %w", err)
 	}
-	// Health probes must remain available while the community asset guard is
-	// being repaired; register before the guarded middleware chain.
+	// Health probes are available before the general middleware chain.
 	router.GET("/healthz", s.health)
-	router.Use(s.requestContext(), s.securityHeaders(), s.communityMiddleware(), s.recovery(), s.pickupAdmission())
+	router.Use(s.requestContext(), s.securityHeaders(), s.recovery(), s.pickupAdmission())
 
 	router.GET("/metrics", s.publicRateLimit("metrics"), s.metrics)
 	router.GET("/api/v1/status", s.publicRateLimit("status"), s.publicServiceStatus)

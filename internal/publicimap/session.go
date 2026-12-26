@@ -286,6 +286,12 @@ func (s *Session) Select(mailbox string, _ *imap.SelectOptions) (*imap.SelectDat
 	return data, nil
 }
 
+type liveRepository interface {
+	LiveEnabled() bool
+	LiveRaw(context.Context, domain.ArchivedMailboxMessage) ([]byte, error)
+}
+
+func (s *Session) live() bool { repo, ok := s.repo.(liveRepository); return ok && repo.LiveEnabled() }
 func (s *Session) loadMailbox() ([]domain.ArchivedMailboxMessage, map[uint32]bool, uint32, error) {
 	var messages []domain.ArchivedMailboxMessage
 	var seen map[uint32]bool
@@ -295,6 +301,9 @@ func (s *Session) loadMailbox() ([]domain.ArchivedMailboxMessage, map[uint32]boo
 		var snapshotUIDValidity, snapshotUIDNext uint32
 		messages, seen, snapshotUIDValidity, snapshotUIDNext, err = repo.ListPublicMailboxMessagesSnapshot(s.ctx, s.binding.Alias.ID, maxMailboxMessages+1)
 		if err == nil {
+			if s.live() && !s.selected {
+				s.binding.Alias.MailboxUIDValidity = snapshotUIDValidity
+			}
 			if snapshotUIDValidity != 0 && snapshotUIDValidity != s.binding.Alias.MailboxUIDValidity {
 				return nil, nil, 0, s.endSession("UIDVALIDITY changed")
 			}
@@ -403,7 +412,13 @@ func (s *Session) inboxStatus(options *imap.StatusOptions) (*imap.StatusData, er
 	var messages []domain.ArchivedMailboxMessage
 	var seen map[uint32]bool
 	uidNext := s.binding.Alias.MailboxUIDNext
-	if options.NumMessages || options.NumUnseen || options.Size {
+	if s.live() {
+		var err error
+		messages, seen, uidNext, err = s.loadMailbox()
+		if err != nil {
+			return nil, err
+		}
+	} else if options.NumMessages || options.NumUnseen || options.Size {
 		if s.selected && s.loadedUIDNext == s.binding.Alias.MailboxUIDNext && s.now().Before(s.refreshFlagsAt) {
 			messages, seen = s.messages, s.seen
 		} else if !options.Size {
@@ -830,7 +845,7 @@ type searchContent struct {
 	message    domain.ArchivedMailboxMessage
 	remaining  *int64
 	opened     bool
-	file       *os.File
+	file       readSeekCloser
 	header     textproto.MIMEHeader
 	bodyOffset int64
 }
@@ -845,6 +860,11 @@ func (c *searchContent) open() error {
 	}
 	*c.remaining -= c.message.ContentBytes
 	c.opened = true
+	if c.message.LiveToken != "" {
+		file, _, err := c.session.openMessage(c.message)
+		c.file = file
+		return err
+	}
 	file, err := c.session.repo.OpenArchivedContent(c.message)
 	if err == nil {
 		c.file = file
@@ -1139,7 +1159,7 @@ func (s *Session) poll(writer *imapserver.UpdateWriter, triggerWake bool) error 
 	_, hasSnapshot := s.repo.(publicMailboxSnapshotRepository)
 	_, hasPublicFlags := s.repo.(publicMailboxRepository)
 	hasFlags := hasSnapshot || hasPublicFlags
-	if s.binding.Alias.MailboxUIDNext == s.loadedUIDNext && (!hasFlags || s.now().Before(s.refreshFlagsAt)) {
+	if !s.live() && s.binding.Alias.MailboxUIDNext == s.loadedUIDNext && (!hasFlags || s.now().Before(s.refreshFlagsAt)) {
 		return nil
 	}
 	messages, seen, uidNext, err := s.loadMailbox()
@@ -1309,6 +1329,9 @@ func (s *Session) refreshBinding() error {
 		return err
 	}
 	binding, err := s.repo.GetMailboxBindingByAddress(s.ctx, s.binding.Alias.Address)
+	if s.live() && s.selected {
+		binding.Alias.MailboxUIDValidity = s.selectedUIDValidity
+	}
 	if err == nil && s.selected && binding.Alias.MailboxUIDValidity != s.selectedUIDValidity {
 		return s.endSession("UIDVALIDITY changed")
 	}
@@ -1338,6 +1361,17 @@ type bytesReadSeekCloser struct{ *bytes.Reader }
 func (bytesReadSeekCloser) Close() error { return nil }
 
 func (s *Session) openMessage(message domain.ArchivedMailboxMessage) (readSeekCloser, int64, error) {
+	if message.LiveToken != "" && message.ContentState == domain.ArchiveContentAvailable {
+		repo, ok := s.repo.(liveRepository)
+		if !ok {
+			return nil, 0, errors.New("no upstream reader")
+		}
+		raw, err := repo.LiveRaw(s.ctx, message)
+		if err != nil {
+			return nil, 0, err
+		}
+		return bytesReadSeekCloser{bytes.NewReader(raw)}, int64(len(raw)), nil
+	}
 	if message.ContentState == domain.ArchiveContentAvailable {
 		file, err := s.repo.OpenArchivedContent(message)
 		if err == nil {
@@ -1349,6 +1383,9 @@ func (s *Session) openMessage(message domain.ArchivedMailboxMessage) (readSeekCl
 }
 
 func (s *Session) messageSize(message domain.ArchivedMailboxMessage) int64 {
+	if message.LiveToken != "" && message.ContentState == domain.ArchiveContentAvailable {
+		return message.ContentBytes
+	}
 	if message.ContentState == domain.ArchiveContentAvailable && message.ContentBytes > 0 {
 		if statter, ok := s.repo.(archiveStatter); ok {
 			if statter.HasArchivedContentFile(message) {

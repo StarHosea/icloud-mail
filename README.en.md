@@ -11,8 +11,6 @@
 [Quick Start](#quick-start) · [Virtual Device Sidecar](#optional-virtual-device-sidecar) · [API Examples](#quick-api-examples) · [Docs](#documentation) · [Changelog](CHANGELOG.md)
 
 [![Releases](https://img.shields.io/badge/Release-v0.3.0--rc.10-0ea5e9?style=flat-square)](https://github.com/t508708/icloud-mail/releases)
-[![QQ Group](https://img.shields.io/badge/QQ%20Group-1105888476-2563eb?style=flat-square)](https://qm.qq.com/q/6KWBNKKDEk)
-[![Telegram](https://img.shields.io/badge/Telegram-Community-0284c7?style=flat-square)](https://t.me/+gvFwlbwqkCo2YWI1)
 
 </div>
 
@@ -178,12 +176,9 @@ curl -X POST https://HOST/api/v1/pool/claim \
 
 ---
 
-## Community & Acknowledgments
-
-- **Official QQ Group**: **1105888476** · [Join QQ Group](https://qm.qq.com/q/6KWBNKKDEk)
-- **Official Telegram Group**: [Join Telegram Group](https://t.me/+gvFwlbwqkCo2YWI1) (early updates, ready-to-use Python / Node.js scripts & setup help)
+## Acknowledgments
 - **Related Open-Source Project**: **[auto-team](https://github.com/DaiXuYQ/auto-team)** — Lightweight manager for Team workspaces and Free account pools
-- **Acknowledgments**: Thanks to the **[LINUX DO](https://linux.do)** community for ongoing support and inspiration
+- Thanks to the **[LINUX DO](https://linux.do)** community for ongoing support and inspiration
 
 ---
 

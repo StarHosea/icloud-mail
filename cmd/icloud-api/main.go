@@ -192,6 +192,15 @@ func run() error {
 	manager.DecryptAccountPassword = cipher.DecryptAccountPassword
 	manager.DecryptReceiverPassword = cipher.DecryptReceiverPassword
 	manager.SetSyncTimeout(cfg.SyncTimeout)
+	if cfg.MailStorage == "memory" {
+		size := cfg.MailCacheMiB
+		cfg.MailOnDemandOnly = true
+		cfg.IMAPIdleEnabled = false
+		live := mailfetch.NewLive(workerContext, db, fetcher, cipher.DecryptAccountPassword, manager.WithAccountIMAPSlot, size<<20)
+		db.Live = live
+		manager.Live = live
+		logger.Info("iCloud 直连收件，邮件仅缓存在内存中", "cache_mib", size)
+	}
 	// HTTP admission already limits each alias to one on-demand read every two
 	// seconds. Keep the shared Apple mailbox cadence aligned with that window:
 	// a longer account-level delay makes a just-arrived OTP wait in the server
@@ -499,6 +508,10 @@ func run() error {
 
 	var background sync.WaitGroup
 	background.Add(9)
+	if db.Live != nil {
+		background.Add(1)
+		go func() { defer background.Done(); db.RunLiveWebhooks(workerContext, logger) }()
+	}
 	go func() { defer background.Done(); web.StartBatchJobWorker(workerContext) }()
 	go func() {
 		defer background.Done()
@@ -549,7 +562,9 @@ func run() error {
 	}()
 	go func() {
 		defer background.Done()
-		seenWorker.Run(workerContext)
+		if db.Live == nil {
+			seenWorker.Run(workerContext)
+		}
 	}()
 	go func() {
 		defer background.Done()

@@ -39,15 +39,6 @@
     .lang-toggle-input:checked ~ * [data-lang="zh"]{display:none}
     .lang-toggle-input:checked ~ * [data-lang="en"]{display:block}
     .lang-toggle-input:checked ~ * span[data-lang="en"],.lang-toggle-input:checked ~ * a[data-lang="en"]{display:inline}
-    .community-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 14px;padding:12px 16px;margin:14px 0 6px;border-radius:14px;background:var(--surface);border:1px solid var(--line)}
-    .community-bar__copy{font-size:14px;color:var(--text)}
-    .community-bar__copy strong,.community-bar__copy small{display:block}
-    .community-bar__copy small{font-size:12.5px;color:var(--muted)}
-    .community-bar__links{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-    .community-pill{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;font-size:13px;font-weight:600;text-decoration:none;border:1px solid var(--line);color:var(--text);background:var(--bg)}
-    .community-pill--qq{background:#0066cc;border-color:#0066cc;color:#fff}
-    .community-pill--tg{background:#0ea5e9;border-color:#0ea5e9;color:#fff}
-    .community-pill:hover{text-decoration:none;filter:brightness(1.06)}
     footer{font-size:13px;margin-top:24px}
     @media(prefers-color-scheme:dark){:root{--bg:#161618;--surface:#222225;--text:#f5f5f7;--muted:#b0b0b8;--line:#44444a;--accent:#70b7ff}}
     @media(max-width:600px){body{padding:20px 14px 44px}section{padding:16px}h1{font-size:25px}}
@@ -62,18 +53,6 @@
     </div>
     <p data-lang="zh">版本 v0.3.0-rc.10（更新：2026-12-25）。下面用最直白的方式说明如何取验证码、看收件、接邮箱池、管理账号与稳定性护栏。示例中 <code>HOST</code>、<code>ADMIN_PATH</code> 和密钥请替换为你自己的值。</p>
     <p data-lang="en">Version v0.3.0-rc.10 (Updated: 2026-12-25). A plain-language guide to fetching OTP codes, viewing emails, using mailbox pools, and managing accounts and stability guardrails. Replace <code>HOST</code>, <code>ADMIN_PATH</code>, and keys with your own values.</p>
-    <aside class="community-bar" aria-label="Official Community">
-      <div class="community-bar__copy">
-        <strong data-lang="zh">官方交流群 · 获取更新与对接脚本</strong>
-        <strong data-lang="en">Official Community · Updates &amp; API Scripts</strong>
-        <small data-lang="zh">新版本抢先体验 · Python / Node 领号模板 · 部署与使用快速交流</small>
-        <small data-lang="en">Early releases · Ready-to-use Python / Node templates · Setup &amp; usage support</small>
-      </div>
-      <div class="community-bar__links">
-        <a class="community-pill community-pill--qq" href="https://qm.qq.com/q/6KWBNKKDEk" target="_blank" rel="noopener noreferrer"><span data-lang="zh">QQ 群 1105888476 ↗</span><span data-lang="en">QQ Group 1105888476 ↗</span></a>
-        <a class="community-pill community-pill--tg" href="https://t.me/+gvFwlbwqkCo2YWI1" target="_blank" rel="noopener noreferrer"><span data-lang="zh">Telegram 群 ↗</span><span data-lang="en">Telegram Group ↗</span></a>
-      </div>
-    </aside>
   </header>
 
   <nav aria-label="Contents">
@@ -247,8 +226,8 @@ POST /ADMIN_PATH/api/v1/system/version/update</pre>
   </section>
 
   <footer>
-    <span data-lang="zh">本页由服务本地内置提供，无外部脚本依赖。更完整的字段与高级规则请查阅仓库 <code>docs/</code> 目录 · 官方社区：<a href="https://qm.qq.com/q/6KWBNKKDEk" target="_blank" rel="noopener noreferrer">QQ 群 1105888476</a> · <a href="https://t.me/+gvFwlbwqkCo2YWI1" target="_blank" rel="noopener noreferrer">Telegram 群</a></span>
-    <span data-lang="en">Served locally with zero external dependencies. See the repository <code>docs/</code> folder for full technical references · Community: <a href="https://qm.qq.com/q/6KWBNKKDEk" target="_blank" rel="noopener noreferrer">QQ Group 1105888476</a> · <a href="https://t.me/+gvFwlbwqkCo2YWI1" target="_blank" rel="noopener noreferrer">Telegram Group</a></span>
+    <span data-lang="zh">本页由服务本地内置提供，无外部脚本依赖。更完整的字段与高级规则请查阅仓库 <code>docs/</code> 目录</span>
+    <span data-lang="en">Served locally with zero external dependencies. See the repository <code>docs/</code> folder for full technical references</span>
   </footer>
 </body>
 </html>

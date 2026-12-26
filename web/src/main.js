@@ -5,7 +5,6 @@ import "element-plus/es/components/notification/style/css";
 import "element-plus/theme-chalk/dark/css-vars.css";
 
 import App from "./App.vue";
-import { verifyCommunityIntegrity } from "./config/community.js";
 import { vLiquidSpecular } from "./composables/useLiquidMotion.js";
 import { initializePerformanceTier } from "./composables/usePerformanceTier.js";
 import { vLiquidLens } from "./directives/liquidSdfLens.js";
@@ -40,7 +39,6 @@ initializeDensityPreference();
 initializePerformanceTier();
 initializeGlassIntensity();
 syncRootSdfCapabilityClass();
-verifyCommunityIntegrity();
 const app = createApp(App)
   .directive("liquid-lens", vLiquidLens)
   .directive("liquid-specular", vLiquidSpecular)

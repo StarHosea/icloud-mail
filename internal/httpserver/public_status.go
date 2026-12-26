@@ -143,7 +143,6 @@ type publicServiceStatus struct {
 	CheckedAt     time.Time               `json:"checked_at"`
 	Components    []publicStatusComponent `json:"components"`
 	PoolSLA       store.PublicPoolSLA     `json:"pool_sla"`
-	Community     publicCommunityInfo     `json:"community"`
 }
 
 // SetPublicStatusHandler supplies the independent page/script/feed renderer.
@@ -177,9 +176,6 @@ var (
 		`检测中…`, `Checking…`,
 		`免敏公开状态数据源`, `Redacted public status source`,
 		`发布动态订阅`, `Release feed`,
-		`QQ 群 1105888476`, `QQ Group 1105888476`,
-		`Telegram 群`, `Telegram Group`,
-		`官方社区：`, `Community: `,
 		`<script src="/status/status.js" defer></script>`, `<script src="/status/status.js?lang=en" defer></script>`,
 	)
 	statusScriptEnReplacer = strings.NewReplacer(
@@ -287,7 +283,7 @@ func (s *Server) publicStatusSnapshot(parent context.Context) publicServiceStatu
 	if now.Before(s.publicStatusUntil) {
 		return s.publicStatusCache
 	}
-	r := publicServiceStatus{Status: "ok", Version: resolveReleaseVersion(), UptimeSeconds: max(int64(now.Sub(s.startedAt).Seconds()), 0), CheckedAt: now, Community: s.publicCommunityPayload()}
+	r := publicServiceStatus{Status: "ok", Version: resolveReleaseVersion(), UptimeSeconds: max(int64(now.Sub(s.startedAt).Seconds()), 0), CheckedAt: now}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	health, dbErr := s.store.DatabaseHealth(ctx)
