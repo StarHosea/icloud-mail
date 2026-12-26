@@ -127,7 +127,13 @@ const ACCOUNT_SCHEMA = {
   imapUsername: F.str(""),
   proxy: (src) => {
     const p = firstDefined(src, "proxy", "Proxy") || {};
-    return normalizeRecord(p, { enabled: F.bool(false), configured: F.bool(false), upstreamConfigured: F.bool(false) });
+    return normalizeRecord(p, {
+      enabled: F.bool(false),
+      configured: F.bool(false),
+      upstreamConfigured: F.bool(false),
+      endpointMasked: F.str(""),
+      upstreamMasked: F.str(""),
+    });
   },
   enabled: F.bool(false),
   mailTransport: F.fn(

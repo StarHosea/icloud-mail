@@ -11,7 +11,7 @@ export function useAccountFormAuxState({
   routeKey,
   getCsrfToken,
 }) {
-  const proxy = reactive({ configured: false, upstreamConfigured: false });
+  const proxy = reactive({ configured: false, upstreamConfigured: false, endpointMasked: "", upstreamMasked: "" });
   const { proxyTesting, proxyTestResult, testProxy, resetProxyTest, deactivateProxyTest } = useAccountProxyTest({
     form,
     getAccountId: () => isEdit.value ? route.params.id : undefined,
@@ -70,7 +70,7 @@ export function useAccountFormAuxState({
       fallbackMethod: "auto",
       channels: [],
     });
-    Object.assign(proxy, { configured: false, upstreamConfigured: false });
+    Object.assign(proxy, { configured: false, upstreamConfigured: false, endpointMasked: "", upstreamMasked: "" });
   }
 
   function deactivateAuxGates() {

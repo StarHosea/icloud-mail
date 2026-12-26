@@ -23,9 +23,11 @@ type adminAPIProxyInput struct {
 }
 
 type adminAPIProxyDTO struct {
-	Enabled            bool `json:"enabled"`
-	Configured         bool `json:"configured"`
-	UpstreamConfigured bool `json:"upstream_configured"`
+	Enabled            bool   `json:"enabled"`
+	Configured         bool   `json:"configured"`
+	UpstreamConfigured bool   `json:"upstream_configured"`
+	EndpointMasked     string `json:"endpoint_masked"`
+	UpstreamMasked     string `json:"upstream_masked"`
 }
 
 type adminAPIProxyTestRequest struct {
@@ -41,6 +43,26 @@ func adminAPIAccountProxyFromDomain(account domain.Account) adminAPIProxyDTO {
 		Enabled:            account.Proxy.Enabled,
 		Configured:         account.Proxy.EndpointCiphertext != "",
 		UpstreamConfigured: account.Proxy.UpstreamCiphertext != "",
+	}
+}
+
+func (s *Server) addMaskedAccountProxyDetails(account domain.Account, dto *adminAPIProxyDTO) {
+	if s == nil || s.cipher == nil || account.Proxy == nil || dto == nil {
+		return
+	}
+	if account.Proxy.EndpointCiphertext != "" {
+		if endpoint, err := s.decryptAccountProxyField(account.ID, "endpoint", account.Proxy.EndpointCiphertext); err == nil {
+			dto.EndpointMasked = netproxy.MaskProxyEndpoint(endpoint)
+		} else {
+			dto.EndpointMasked = "(unavailable)"
+		}
+	}
+	if account.Proxy.UpstreamCiphertext != "" {
+		if upstream, err := s.decryptAccountProxyField(account.ID, "upstream", account.Proxy.UpstreamCiphertext); err == nil {
+			dto.UpstreamMasked = netproxy.MaskProxyEndpoint(upstream)
+		} else {
+			dto.UpstreamMasked = "(unavailable)"
+		}
 	}
 }
 

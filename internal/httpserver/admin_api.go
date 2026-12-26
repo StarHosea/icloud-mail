@@ -790,6 +790,7 @@ func applyAccountFamilyStorage(dto *adminAPIAccountDTO, snapshot domain.FamilySn
 }
 func (s *Server) accountMetadataFromSnapshot(account domain.Account, snapshot domain.FamilySnapshot) adminAPIAccountDTO {
 	dto := adminAPIAccountFromDomain(account)
+	s.addMaskedAccountProxyDetails(account, &dto.Proxy)
 	applyAccountFamilyStorage(&dto, snapshot)
 	if s.syncProgress == nil {
 		return dto

@@ -265,7 +265,9 @@ func (s *Server) adminAPIUpdateAccount(c *gin.Context) {
 	s.notifyAutomaticLogin(id)
 	session := mustSession(c)
 	s.audit(c, &session.AdminID, session.Username, "update", "account", strconv.FormatInt(id, 10), "success", "")
-	writeAdminAPIData(c, http.StatusOK, adminAPIAccountFromDomain(updated))
+	dto := adminAPIAccountFromDomain(updated)
+	s.addMaskedAccountProxyDetails(updated, &dto.Proxy)
+	writeAdminAPIData(c, http.StatusOK, dto)
 }
 
 func adminAPIAccountRoleInput(role adminAPIOptionalString, account *domain.Account) string {

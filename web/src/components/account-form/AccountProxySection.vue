@@ -37,6 +37,7 @@
           />
           <p v-if="proxy.configured" class="field-help">
             {{ tt("已保存代理地址；留空保留当前配置，输入新地址可覆盖。", "Proxy saved; leave blank to keep current URL or enter a new one to overwrite.") }}
+            <span v-if="proxy.endpointMasked" class="saved-proxy-value">{{ proxy.endpointMasked }}</span>
           </p>
           <p v-else class="field-help">
             {{ tt("启用代理时必填，例如 socks5://127.0.0.1:1080。", "Required when proxy is enabled, e.g. socks5://127.0.0.1:1080.") }}
@@ -52,6 +53,7 @@
           />
           <p v-if="proxy.upstreamConfigured" class="field-help">
             {{ tt("已保存前置代理；留空保留当前配置。", "Upstream proxy saved; leave blank to keep current URL.") }}
+            <span v-if="proxy.upstreamMasked" class="saved-proxy-value">{{ proxy.upstreamMasked }}</span>
           </p>
           <p v-else class="field-help">{{ tt("可选，留空表示不设置前置代理。", "Optional; leave blank for direct proxy connection.") }}</p>
         </el-form-item>
@@ -280,6 +282,12 @@ const safeMatchDetail = computed(() => {
 .proxy-fields :deep(.el-form-item) {
   min-width: 0;
   margin-bottom: 0;
+}
+.saved-proxy-value {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
 }
 .proxy-test-row {
   display: flex;

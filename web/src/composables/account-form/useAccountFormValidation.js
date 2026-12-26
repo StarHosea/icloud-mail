@@ -68,6 +68,8 @@ export function applyLoadedAccountToForm(account, form, proxy) {
   Object.assign(proxy, {
     configured: account.proxy.configured,
     upstreamConfigured: account.proxy.upstreamConfigured,
+    endpointMasked: account.proxy.endpointMasked || "",
+    upstreamMasked: account.proxy.upstreamMasked || "",
   });
 }
 
