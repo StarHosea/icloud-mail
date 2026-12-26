@@ -210,6 +210,16 @@ func (s *Server) writeAPSError(c *gin.Context, err error) {
 	}
 	var gsaStatus *applenative.GSAStatusError
 	if errors.As(err, &gsaStatus) && gsaStatus != nil && gsaStatus.Code != 0 {
+		// Preserve known authentication failures before the generic protocol fallback.
+		if rule, _, ok := matchAppleSentinelRule(err, appleOperationSentinelRules); ok {
+			details, _ := nativeAuthErrorDetails(err)
+			if details == nil {
+				details = gin.H{}
+			}
+			details["apple_error_code"] = strconv.FormatInt(gsaStatus.Code, 10)
+			writeAdminAPIErrorDetails(c, rule.status, rule.code, rule.message, details)
+			return
+		}
 		s.logAdminUpstreamError(c, "apple_aps", http.StatusUnprocessableEntity, "APPLE_NATIVE_UPSTREAM_REJECTED", err)
 		writeAdminAPIErrorDetails(c, http.StatusUnprocessableEntity, "APPLE_NATIVE_UPSTREAM_REJECTED",
 			"Apple 原生接口返回协议状态错误", gin.H{"apple_error_code": strconv.FormatInt(gsaStatus.Code, 10)})

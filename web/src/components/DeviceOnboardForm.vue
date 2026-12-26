@@ -188,23 +188,13 @@
               </el-select>
             </el-form-item>
 
-            <section class="form-span proxy-card proxy-card--compact lg-crystal-subrow">
-              <div class="switch-field switch-field--compact lg-crystal-subrow">
-                <div>
-                  <strong>{{ t("accountsSec.form.proxyTitle", {}, "独立出口代理（可选）") }}</strong>
-                  <p>{{ tt("为该账号单独指定 socks5 / http 出口代理", "Assign a dedicated socks5 / http proxy to this account") }}</p>
-                </div>
-                <el-switch v-model="proxyEnabled" inline-prompt :active-text="tt('开启', 'On')" :inactive-text="tt('关闭', 'Off')" />
-              </div>
-              <div v-if="proxyEnabled" class="proxy-fields" style="margin-top: 10px">
-                <el-form-item :label="t('accountsSec.form.proxyUrlLabel', {}, '代理地址')" required>
-                  <el-input v-model="proxyEndpoint" placeholder="socks5://user:pass@host:1080" autocomplete="off" />
-                </el-form-item>
-                <el-form-item :label="tt('前置代理（可选）', 'Upstream Proxy (Optional)')">
-                  <el-input v-model="proxyUpstream" :placeholder="tt('可选，留空直连', 'Optional; leave blank for direct')" autocomplete="off" />
-                </el-form-item>
-              </div>
-            </section>
+            <AccountProxySection
+              :form="proxyForm"
+              :proxy="{ configured: false, upstreamConfigured: false }"
+              :proxy-testing="proxyTesting"
+              :proxy-test-result="proxyTestResult"
+              @test-proxy="testProxy"
+            />
           </div>
         </details>
       </div>
@@ -323,11 +313,13 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, toRefs } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import AppleTwoFactorVerifyFields from "./AppleTwoFactorVerifyFields.vue";
 import RequestAlert from "./RequestAlert.vue";
+import AccountProxySection from "./account-form/AccountProxySection.vue";
+import { useAccountProxyTest } from "../composables/useAccountProxyTest.js";
 import {
   AUTO_DEVICE_PRESET_VALUE,
   formatOnboardPresetLabel,
@@ -384,9 +376,13 @@ const name = ref("");
 const deviceName = ref("");
 const region = ref("global");
 const enableAutoLogin = ref(true);
-const proxyEnabled = ref(false);
-const proxyEndpoint = ref("");
-const proxyUpstream = ref("");
+const proxyForm = reactive({ proxyEnabled: false, proxyEndpoint: "", proxyUpstream: "", clearProxyUpstream: false });
+const { proxyEnabled, proxyEndpoint, proxyUpstream } = toRefs(proxyForm);
+const { proxyTesting, proxyTestResult, testProxy } = useAccountProxyTest({
+  form: proxyForm,
+  getContextKey: () => stage.value,
+  getCsrfToken: () => props.csrfToken,
+});
 
 let unmounted = false;
 let circlePollTimer = null;
@@ -991,7 +987,4 @@ function goDetail() {
 .onboard-advanced__summary::-webkit-details-marker { display: none; }
 .onboard-advanced__badge { font-size: 12px; font-weight: 500; color: var(--text-secondary); }
 .onboard-advanced__grid { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.proxy-card--compact { padding: 14px 16px; border-radius: 16px; }
-.proxy-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-@media (max-width: 720px) { .proxy-fields { grid-template-columns: minmax(0, 1fr); } }
 </style>

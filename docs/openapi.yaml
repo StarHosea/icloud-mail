@@ -4990,6 +4990,7 @@ paths:
       responses:
         '200': {description: 原生登录与设备资料保存完成}
         '202': {description: 'data 包含 account、status=two_factor_required、challenge_id、verification 和 steps'}
+        '401': {description: 'INVALID_CREDENTIALS：Apple ID 登录凭据未通过认证（如 Apple 错误码 -22406），error.details 保留 apple_error_code；不表示后台管理会话失效', content: {application/json: {schema: {$ref: '#/components/schemas/AdminAppleErrorResponse'}}}}
         '409': {description: APPLE_ACCOUNT_EXISTS 或 AWAITING_HANDOVER}
         '400': {description: VALIDATION_FAILED，预设 ID 或设备名称无效}
         '422': {description: INVALID_DEVICE_PRESET，预设尚未支持 APS 与 GSA 签发}

@@ -207,7 +207,7 @@ export function testAccountProxy(accountID, config, csrfToken) {
     if (value) body.proxy[key] = value;
   }
   if (config?.clear_upstream) body.proxy.clear_upstream = true;
-  return apiRequest("/accounts/proxy-test", { method: "POST", body, csrfToken, timeoutMs: 30_000 });
+  return apiRequest("/accounts/proxy-test", { method: "POST", body, csrfToken, timeoutMs: 35_000 });
 }
 
 export async function updateAccountMailTransport(id, transport, csrfToken) {

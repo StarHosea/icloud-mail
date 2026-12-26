@@ -28,7 +28,8 @@ func containsCJK(s string) bool {
 }
 
 var exactZhToEnErrors = map[string]string{
-	"资源不存在": "Resource not found", "请求处理失败，请稍后重试": "Request failed, please try again later", "客户端已断开连接": "Client closed connection",
+	"Apple ID 密码未通过认证": "Apple ID password authentication failed",
+	"资源不存在":            "Resource not found", "请求处理失败，请稍后重试": "Request failed, please try again later", "客户端已断开连接": "Client closed connection",
 	"JSON 请求体格式错误或包含未知字段": "Invalid JSON payload or unknown fields", "请求参数不合法": "Invalid request parameters", "登录会话已失效": "Session expired, please sign in again",
 	"未登录或会话已过期": "Authentication required or session expired", "缺少查看权限": "Insufficient view permissions", "权限不足": "Permission denied",
 	"CSRF 校验失败": "CSRF token validation failed", "请求校验失败，请刷新页面后重试": "Security verification failed, please refresh and retry",
