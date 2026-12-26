@@ -25,7 +25,6 @@ Options:
 Environment overrides:
   OPENBUBBLES_RELEASE_URL  Override OpenBubbles Linux x86_64 tar URL
   OPENBUBBLES_DART_URL     Override OpenBubbles frb_generated.dart URL
-  SIDECAR_FETCH_DOCKER_PLATFORM  Fetch helper platform (default: linux/amd64)
   HTTP_PROXY / HTTPS_PROXY Standard proxy variables respected by curl and Go/Docker
 EOF
 }
@@ -381,11 +380,9 @@ if [[ "$verify_only" != true ]]; then
                     docker_env_args+=(-e "$env_k=${!env_k}")
                 fi
             done
-            # Compile on the selected build platform, but run an amd64 helper so
-            # Unicorn selects the x86_64 artifact required by the sidecar image.
             # Match the caller UID to keep bind-mounted cache files accessible.
             docker run --rm \
-                --platform="${SIDECAR_FETCH_DOCKER_PLATFORM:-linux/amd64}" \
+                --platform=linux/amd64 \
                 --user "$(id -u):$(id -g)" \
                 -e HOME=/tmp -e GOPATH=/tmp/go \
                 "${docker_env_args[@]}" \
@@ -393,8 +390,7 @@ if [[ "$verify_only" != true ]]; then
                 -v "$dest_dir/sap-linux:/out/sap-linux" \
                 -w /src \
                 "$go_image" \
-                sh -c 'GOOS=linux GOARCH=amd64 go build -o /tmp/sidecar-fetch-assets ./cmd/fetch-assets && exec /tmp/sidecar-fetch-assets "$@"' \
-                sh "${docker_flags[@]}" >/dev/null
+                go run ./cmd/fetch-assets "${docker_flags[@]}" >/dev/null
         fi
 
         chmod -R u+rwX,go+rX "$dest_dir/sap-linux"

@@ -49,8 +49,7 @@ docker compose config -q
 
 # Build native API/PostgreSQL images; only the x86-only sidecar uses emulation.
 docker compose build --pull icloud-api postgres
-host_platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
-SIDECAR_FETCH_DOCKER_PLATFORM="$host_platform" DOCKER_DEFAULT_PLATFORM=linux/amd64 \
+DOCKER_DEFAULT_PLATFORM=linux/amd64 \
     bash scripts/stage-and-build-sidecar.sh --fetch --build --tag "icloud-mail-sidecar:$revision"
 
 if [[ -n "$previous" ]]; then
