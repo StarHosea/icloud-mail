@@ -56,5 +56,17 @@ func (c *liveCache) changeWatch(accountID int64, connected bool) {
 	}
 }
 
+func (c *liveCache) watching(accountID int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.watches[accountID] != 0
+}
+
+func (c *liveCache) currentList(k liveKey) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.watches[k.account] == k.uid && c.entries[k] != nil
+}
+
 // Bound the age even if the server misses an EXISTS notification.
 const watchedListTTL = 5 * time.Minute

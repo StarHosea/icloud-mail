@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"icloud-api/internal/domain"
@@ -42,26 +43,15 @@ func (s LiveWatchStore) ListEnabledAccounts(ctx context.Context) ([]domain.Accou
 // path as a foreground read. A notification never triggers one IMAP search
 // per configured alias. Other recipients are loaded on their next request.
 func (s *Store) RefreshLiveInbox(ctx context.Context, accountID int64) error {
-	rows, err := s.queryContext(ctx, `SELECT id FROM aliases
+	var id int64
+	err := s.queryRowContext(ctx, `SELECT id FROM aliases
 		WHERE account_id = $1 AND enabled AND COALESCE(last_sync_error,'') <> 'APPLE_ALIAS_CONFIRMATION_PENDING'
 			AND last_accessed_at >= $2
-		ORDER BY last_accessed_at DESC, id LIMIT 2`, accountID, timestamp(s.now().Add(-24*time.Hour)))
-	if err != nil {
+		ORDER BY last_accessed_at DESC, id LIMIT 1`, accountID, timestamp(s.now().Add(-24*time.Hour))).Scan(&id)
+	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, id := range ids {
+	if err == nil {
 		if _, err := s.Live.Read(ctx, id, 5, false); err != nil {
 			return err
 		}

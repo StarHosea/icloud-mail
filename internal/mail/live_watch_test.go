@@ -144,3 +144,32 @@ func TestLiveIdleReusesConnectionAndInvalidatesLists(t *testing.T) {
 		t.Fatal("watcher not detached")
 	}
 }
+
+func TestLiveCachedReadBypassesBusyIMAPSlot(t *testing.T) {
+	repo := &liveFixture{
+		a: domain.Account{ID: 7, Enabled: true, Email: "owner@icloud.com"},
+		b: domain.Alias{ID: 8, AccountID: 7, Enabled: true, Address: "alias@icloud.com"},
+	}
+	ctx := t.Context()
+	queued := 0
+	l := NewLive(ctx, repo, nil, nil, func(context.Context, int64, func() error) error {
+		queued++
+		return context.DeadlineExceeded
+	}, 1<<20)
+	k := liveScope(repo.a, repo.b)
+	l.cache.changeWatch(7, true)
+	l.cache.put(l.cache.listKey(k), domain.LiveMailbox{Validity: 1, Next: 5}, watchedListTTL)
+	box, err := l.Read(ctx, 8, 5, false)
+	if err != nil || box.Next != 5 || queued != 0 {
+		t.Fatalf("cache hit queued: %d %v", queued, err)
+	}
+	repo.b.CredentialVersion++
+	if _, err := l.Read(ctx, 8, 5, false); err == nil || queued != 1 {
+		t.Fatal("revision change must not reuse cache")
+	}
+	repo.b.CredentialVersion--
+	l.cache.changeWatch(7, false)
+	if _, err := l.Read(ctx, 8, 5, false); err == nil || queued != 2 {
+		t.Fatal("disconnect must invalidate watched cache")
+	}
+}

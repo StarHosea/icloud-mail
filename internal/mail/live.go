@@ -112,6 +112,24 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 	if err != nil {
 		return out, err
 	}
+	// A cached, read-only alias snapshot needs no IMAP slot. Check ownership
+	// and the current account revision before reading, then recheck the list
+	// generation so an arrival during decoding forces a serialized refresh.
+	if id > 0 && initial.Enabled && !r.force && r.uid == 0 && l.cache.watching(initial.AccountID) {
+		a, e := l.repo.GetAccount(ctx, initial.AccountID)
+		if e != nil {
+			return out, e
+		}
+		if a.ID == initial.AccountID && liveDirect(a) {
+			k := liveScope(a, initial)
+			list := l.cache.listKey(k)
+			var cached domain.LiveMailbox
+			if list.uid != 0 && l.cache.get(list, &cached) && l.cachedBodies(k, &cached, r.limit) &&
+				l.cache.currentList(list) && ctx.Err() == nil {
+				return cached, nil
+			}
+		}
+	}
 	timing := &liveTiming{start: time.Now(), ms: make(map[string]int64)}
 	var cause error
 	defer func() {

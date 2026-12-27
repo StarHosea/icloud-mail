@@ -109,14 +109,21 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 	default:
 	}
 	guardAccountID := resolveGuardAccountID(ctx, account.ID, settings)
+	liveWatch, _ := ctx.Value(liveWatchKey{}).(bool)
 	var renew <-chan time.Time
+	lastRefresh := time.Now()
 	if isActiveMailboxWatch(ctx) {
-		tick := time.NewTicker(activeIdleRenewInterval)
+		interval := activeIdleRenewInterval
+		if liveWatch && settings.effectiveProxy(host) != nil {
+			// Some proxies close silent tunnels after 30s. Renew the IDLE
+			// command, without a search, login, or a second connection.
+			interval = 20 * time.Second
+		}
+		tick := time.NewTicker(interval)
 		defer tick.Stop()
 		renew = tick.C
 	}
 	var guardCheck <-chan time.Time
-	liveWatch, _ := ctx.Value(liveWatchKey{}).(bool)
 	if (liveWatch || !isActiveMailboxWatch(ctx)) && settings.egressGuard != nil && idleGuardCheckInterval > 0 {
 		tick := time.NewTicker(idleGuardCheckInterval)
 		defer tick.Stop()
@@ -185,7 +192,8 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 			}
 			if preempted {
 				scheduleResume()
-			} else if liveWatch && notify != nil {
+			} else if liveWatch && notify != nil && time.Since(lastRefresh) >= activeIdleRenewInterval {
+				lastRefresh = time.Now()
 				// Catch up even if the server omitted an EXISTS while IDLE was paused.
 				notify()
 			}
