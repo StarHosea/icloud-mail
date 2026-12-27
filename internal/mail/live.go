@@ -15,6 +15,10 @@ import (
 	"icloud-api/internal/domain"
 )
 
+// LiveReadTimeout covers a cold IMAP connection, native authentication and
+// mailbox access. A foreground warm-up needs the same budget as a live read.
+const LiveReadTimeout = 45 * time.Second
+
 var ErrLiveUnavailable = errors.New("iCloud IMAP unavailable")
 var ErrLiveChanged = errors.New("iCloud mailbox changed, refresh required")
 
@@ -96,7 +100,7 @@ func liveDirect(a domain.Account) bool {
 	return a.Enabled && a.ReceiverID == nil && domain.NormalizeMailboxType(a.MailboxType) == domain.MailboxTypeICloud && (mode == domain.ReceiveModeIMAP || mode == domain.ReceiveModeNative) && !domain.UsesForwardedICloudIMAP(a)
 }
 func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.LiveMailbox, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, LiveReadTimeout)
 	defer cancel()
 	load := func() (domain.Alias, error) {
 		if r.account != 0 {

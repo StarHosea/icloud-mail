@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"icloud-api/internal/domain"
+	"icloud-api/internal/mail"
 	"icloud-api/internal/secure"
 	"icloud-api/internal/store"
 	"icloud-api/internal/syncer"
@@ -40,11 +41,11 @@ func (s *Server) legacyStore() legacyMailStore {
 // upstream stalls degrade cleanly instead of holding HTTP requests open.
 var demandMailboxSyncBudget = 8 * time.Second
 
-func withDemandSyncBudget(parent context.Context) (context.Context, context.CancelFunc) {
-	if demandMailboxSyncBudget <= 0 {
+func withDemandSyncBudget(parent context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	if budget <= 0 {
 		return parent, func() {}
 	}
-	return context.WithTimeout(parent, demandMailboxSyncBudget)
+	return context.WithTimeout(parent, budget)
 }
 
 func isPermanentDemandSyncFailure(err error) bool {
@@ -96,14 +97,20 @@ func (s *Server) reloadVerifiedMailboxIdentity(c *gin.Context, binding domain.Ma
 // Demand reads wait for one bounded target-alias fetch. Reloading the binding
 // prevents the same response from using pre-fetch mail or revoked credentials.
 func (s *Server) refreshDemandMailbox(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, bool) {
-	return s.refreshDemandMailboxWithReload(c, binding, s.reloadVerifiedMailboxIdentity)
+	return s.refreshDemandMailboxWithReload(c, binding, demandMailboxSyncBudget, s.reloadVerifiedMailboxIdentity)
 }
 
 // refreshDemandOTPMailbox uses the narrow identity projection required by OTP
 // pickup, so legacy administrative fields cannot turn an authenticated archive
 // read into a false database outage.
 func (s *Server) refreshDemandOTPMailbox(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, bool) {
-	return s.refreshDemandMailboxWithReload(c, binding, func(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, bool) {
+	budget := demandMailboxSyncBudget
+	if s.store.LiveEnabled() {
+		// Live.Warm opens and authenticates a cold IMAP session. The shorter
+		// archive refresh deadline can cancel it before authentication finishes.
+		budget = mail.LiveReadTimeout
+	}
+	return s.refreshDemandMailboxWithReload(c, binding, budget, func(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, bool) {
 		current, err := s.store.GetMailboxPickupIdentityByAPIKeyHash(c.Request.Context(), binding.Alias.APIKeyHash)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -126,8 +133,8 @@ func (s *Server) refreshDemandOTPMailbox(c *gin.Context, binding domain.MailboxB
 	})
 }
 
-func (s *Server) refreshDemandMailboxWithReload(c *gin.Context, binding domain.MailboxBinding, reload func(*gin.Context, domain.MailboxBinding) (domain.MailboxBinding, bool)) (domain.MailboxBinding, bool) {
-	current, syncErr, handled := s.refreshDemandMailboxForSnapshotWithReload(c, binding, reload)
+func (s *Server) refreshDemandMailboxWithReload(c *gin.Context, binding domain.MailboxBinding, budget time.Duration, reload func(*gin.Context, domain.MailboxBinding) (domain.MailboxBinding, bool)) (domain.MailboxBinding, bool) {
+	current, syncErr, handled := s.refreshDemandMailboxForSnapshotWithReload(c, binding, budget, reload)
 	if handled {
 		return domain.MailboxBinding{}, false
 	}
@@ -143,10 +150,10 @@ func (s *Server) refreshDemandMailboxWithReload(c *gin.Context, binding domain.M
 // reloads verified credentials. Transient sync failures are returned to the
 // caller so legacy snapshot endpoints can apply bounded freshness degradation.
 func (s *Server) refreshDemandMailboxForSnapshot(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, error, bool) {
-	return s.refreshDemandMailboxForSnapshotWithReload(c, binding, s.reloadVerifiedMailboxIdentity)
+	return s.refreshDemandMailboxForSnapshotWithReload(c, binding, demandMailboxSyncBudget, s.reloadVerifiedMailboxIdentity)
 }
 
-func (s *Server) refreshDemandMailboxForSnapshotWithReload(c *gin.Context, binding domain.MailboxBinding, reload func(*gin.Context, domain.MailboxBinding) (domain.MailboxBinding, bool)) (domain.MailboxBinding, error, bool) {
+func (s *Server) refreshDemandMailboxForSnapshotWithReload(c *gin.Context, binding domain.MailboxBinding, budget time.Duration, reload func(*gin.Context, domain.MailboxBinding) (domain.MailboxBinding, bool)) (domain.MailboxBinding, error, bool) {
 	if !binding.Alias.Enabled || !binding.Account.Enabled {
 		s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已失效")
 		return domain.MailboxBinding{}, nil, true
@@ -163,7 +170,7 @@ func (s *Server) refreshDemandMailboxForSnapshotWithReload(c *gin.Context, bindi
 		s.requestMailboxSync(binding.Account.ID, now)
 		return binding, nil, false
 	}
-	syncCtx, cancel := withDemandSyncBudget(c.Request.Context())
+	syncCtx, cancel := withDemandSyncBudget(c.Request.Context(), budget)
 	err := s.syncDemandMailbox(syncCtx, binding.Alias.ID, binding.Account.ID)
 	cancel()
 	if err != nil {
