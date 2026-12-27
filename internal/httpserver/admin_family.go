@@ -848,7 +848,7 @@ func formatFamilyUpstreamRejectionMessage(famUp *applenative.FamilyUpstreamError
 		case "verification_required":
 			return formatted + "：目标子号需要完成 Apple 账户安全验证或修复"
 		case "action_cannot_be_completed":
-			return formatted + "：Apple 上游暂时拒绝完成此操作（Cannot Complete Action）"
+			return formatted + "。Apple 未说明具体原因，请先刷新家庭名单确认成员状态。"
 		default:
 			return formatted + "：请检查主号与子号所属 Apple 账户国家/地区是否一致、子号一年内是否已切换过两次家庭组，或主号家庭组是否已满员"
 		}

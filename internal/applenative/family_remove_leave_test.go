@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"howett.net/plist"
 )
 
 type familyTestTransport struct {
@@ -127,7 +129,7 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 				"family-id":           "fam-123",
 				"family-members":      members,
 			})
-		case "/setup/mac/family/removeFamilyMember":
+		case "/setup/family/removeFromFamily":
 			bodyBytes, _ := io.ReadAll(r.Body)
 			mu.Lock()
 			capturedMethod = r.Method
@@ -164,18 +166,15 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 	if gotMethod != http.MethodPost {
 		t.Fatalf("expected POST, got %s", gotMethod)
 	}
-	if !strings.HasPrefix(gotCT, "application/json") {
-		t.Fatalf("expected application/json Content-Type, got %q", gotCT)
+	if gotCT != "application/x-plist" || gotQuery != "" {
+		t.Fatalf("unexpected remove request: Content-Type %q query %q", gotCT, gotQuery)
 	}
-	if gotQuery != "" {
-		t.Fatalf("expected empty query string, got %q", gotQuery)
+	var reqPlist map[string]any
+	if _, err := plist.Unmarshal([]byte(gotBody), &reqPlist); err != nil {
+		t.Fatalf("decode removeFromFamily plist: %v", err)
 	}
-	var reqJSON map[string]any
-	if err := json.Unmarshal([]byte(gotBody), &reqJSON); err != nil {
-		t.Fatalf("decode removeFamilyMember JSON body: %v (raw=%q)", err, gotBody)
-	}
-	if reqJSON["familyId"] != "fam-123" || reqJSON["dsid"] != "200002" {
-		t.Fatalf("expected JSON {familyId: fam-123, dsid: 200002}, got %v", reqJSON)
+	if len(reqPlist) != 1 || reqPlist["member-dsid"] != "200002" {
+		t.Fatalf("expected only the matched member-dsid as a string, got %v", reqPlist)
 	}
 
 	// 场景 2：无 DSID 时通过多候选邮箱列表（含别名）匹配成功。
@@ -187,6 +186,27 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 	}
 	if snap2.MembersCount != 1 || removeCalls.Load() != 1 {
 		t.Fatalf("expected count=1 and 1 call, got count=%d calls=%d", snap2.MembersCount, removeCalls.Load())
+	}
+}
+
+func TestRemoveFamilyMemberConfirmationRequiresExactRoster(t *testing.T) {
+	roster := func(ids ...string) familyRoster {
+		r := familyRoster{bound: true, selfOrganizer: true, id: "family"}
+		for _, id := range ids {
+			r.members = append(r.members, map[string]any{"member-dsid": id})
+		}
+		return r
+	}
+	before := roster("101", "102", "103")
+	if !before.confirmsRemoval(roster("103", "101"), "102") {
+		t.Fatal("member order should not affect confirmation")
+	}
+	other := roster("101", "103")
+	other.id = "other"
+	for _, after := range []familyRoster{other, roster("101", "102"), roster("101", "104"), roster("101", "101"), roster("101"), roster("101", "")} {
+		if before.confirmsRemoval(after, "102") {
+			t.Fatalf("incorrectly confirmed roster %+v", after)
+		}
 	}
 }
 
@@ -231,7 +251,7 @@ func TestRemoveFamilyMemberWithIdentity_BlocksPreconditions(t *testing.T) {
 							},
 						},
 					})
-				case "/setup/mac/family/removeFamilyMember":
+				case "/setup/family/removeFromFamily":
 					removeCalls.Add(1)
 					writeJSON(t, w, http.StatusOK, map[string]any{"status": 0})
 				default:
@@ -277,7 +297,7 @@ func TestRemoveFamilyMemberWithIdentity_PreservesLeavingMemberIsNull(t *testing.
 					},
 				},
 			})
-		case "/setup/mac/family/removeFamilyMember":
+		case "/setup/family/removeFromFamily":
 			removeCalls.Add(1)
 			writeJSON(t, w, http.StatusOK, map[string]any{
 				"status":         1,
@@ -316,7 +336,7 @@ func TestRemoveFamilyMemberWithIdentity_ClassifiesCannotCompleteActionHTTP422(t 
 					map[string]any{"member-dsid": "200002", "member-apple-id": "mem@example.com", "member-is-organizer": false, "is-me": false, "member-is-child-account": false},
 				},
 			})
-		case "/setup/mac/family/removeFamilyMember":
+		case "/setup/family/removeFromFamily":
 			writeJSON(t, w, http.StatusUnprocessableEntity, map[string]any{
 				"status":         1,
 				"status-message": "Cannot Complete Action",
@@ -645,7 +665,7 @@ func TestRemoveFamilyMember_FallsBackToWriteResponseWhenDetailsStale(t *testing.
 					map[string]any{"member-dsid": "200002", "member-apple-id": "mem@example.com", "member-is-organizer": false, "is-me": false, "member-is-child-account": false},
 				},
 			})
-		case "/setup/mac/family/removeFamilyMember":
+		case "/setup/family/removeFromFamily":
 			writeJSON(t, w, http.StatusOK, map[string]any{
 				"status":           0,
 				"isMemberOfFamily": true,
@@ -811,7 +831,7 @@ func TestRemoveFamilyMember_ConfirmedWriteWithMembersSkipsPolling(t *testing.T) 
 					map[string]any{"member-dsid": "200002", "member-apple-id": "mem@example.com", "member-is-organizer": false, "is-me": false, "member-is-child-account": false},
 				},
 			})
-		case "/setup/mac/family/removeFamilyMember":
+		case "/setup/family/removeFromFamily":
 			writeJSON(t, w, http.StatusOK, map[string]any{
 				"status":           0,
 				"isMemberOfFamily": true,

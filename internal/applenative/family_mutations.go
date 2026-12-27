@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"howett.net/plist"
+
 	"icloud-api/internal/domain"
 )
 
@@ -17,7 +19,6 @@ const (
 	familySetupURL  = "https://setup.icloud.com/setup/"
 	familyMemberURL = familySetupURL + "family/checkiCloudMember"
 	familyUpdateURL = familySetupURL + "family/v2/macos/updateStorage"
-	familyRemoveURL = familySetupURL + "mac/family/removeFamilyMember"
 	familyLeaveURL  = familySetupURL + "mac/family/leaveFamily"
 )
 
@@ -924,31 +925,33 @@ func leaveResponseConfirmed(res map[string]any) bool {
 	return explicitLeaveResponseConfirmed(res)
 }
 
-func removeResponseConfirmed(res map[string]any, removedDSID string) bool {
-	want := numericDSID(removedDSID)
-	if want == "" || len(res) == 0 || familyResponseError(res) {
+// Confirm only a change to the requested DSID in the same organizer's family.
+// A count alone cannot distinguish a partial response or a different departure.
+func (before familyRoster) confirmsRemoval(after familyRoster, dsid string) bool {
+	if !after.bound || !after.selfOrganizer || after.id != before.id ||
+		len(after.members) != len(before.members)-1 {
 		return false
 	}
-	if members := familyList(res["familyMembers"]); len(members) > 0 {
-		for _, entry := range members {
-			obj := familyObject(entry)
-			if numericDSID(obj["dsid"]) == want || numericDSID(obj["member-dsid"]) == want {
-				return false
-			}
+	remaining := make(map[string]bool, len(before.members))
+	for _, entry := range before.members {
+		id := numericDSID(extractMemberDSID(familyObject(entry)))
+		if id == "" || remaining[id] {
+			return false
 		}
-		return true
+		remaining[id] = true
 	}
-	if fam := familyObject(res["family"]); len(fam) > 0 {
-		if ids := familyList(fam["members"]); len(ids) > 0 {
-			for _, id := range ids {
-				if numericDSID(id) == want {
-					return false
-				}
-			}
-			return true
+	if !remaining[dsid] {
+		return false
+	}
+	delete(remaining, dsid)
+	for _, entry := range after.members {
+		id := numericDSID(extractMemberDSID(familyObject(entry)))
+		if !remaining[id] {
+			return false
 		}
+		delete(remaining, id)
 	}
-	return false
+	return len(remaining) == 0
 }
 
 func detailsFromRemoveResponse(res map[string]any, creds FamilyCredentials) (map[string]any, bool) {
@@ -1132,48 +1135,36 @@ func (f *FamilyClient) RemoveFamilyMemberWithIdentity(ctx context.Context, creds
 		dsid = numericDSID(extractMemberDSID(member))
 	}
 	child, childKnown := member["member-is-child-account"].(bool)
-	if !before.bound || !before.selfOrganizer || before.id == "" || matches != 1 || dsid == "" || dsid == numericDSID(creds.DSID) ||
+	_, dsidMatches := before.matchingMemberIdentity(dsid)
+	if !before.bound || !before.selfOrganizer || before.id == "" || matches != 1 || dsidMatches != 1 || dsid == "" || dsid == numericDSID(creds.DSID) ||
 		familyBool(member["is-me"]) || familyBool(member["member-is-organizer"]) || !childKnown || child {
 		return domain.FamilySnapshot{}, ErrFamilyPrecondition
 	}
-	// macOS 原生家庭移除成员接口为 /setup/mac/family/removeFamilyMember（JSON body: familyId + dsid），
-	// 旧 /setup/family/removeFromFamily 会在不同载荷下返回 400/500 或 "leaving member is null"。
-	writeRes, err := f.writeFamilyJSON(ctx, "removeFamilyMember", familyRemoveURL, map[string]any{
-		"familyId": before.id,
-		"dsid":     dsid,
-	}, creds)
+	// FamilyCircle uses the removeFromFamily URL from the same bag as
+	// getFamilyDetails and serializes the member's decimal DSID as a plist string.
+	endpoint := familyString(urls["removeFromFamily"])
+	if _, err := familyAppleURL(endpoint); err != nil {
+		return domain.FamilySnapshot{}, ErrUpstreamService
+	}
+	body, err := plist.Marshal(map[string]string{"member-dsid": dsid}, plist.XMLFormat)
+	if err != nil {
+		return domain.FamilySnapshot{}, ErrUpstreamService
+	}
+	defer clear(body)
+	f.clearRosterCache()
+	writeRes, err := f.familyMutation(ctx, "removeFamilyMember", endpoint, body, creds, familyPlistMutation)
 	if err != nil && !errors.Is(err, ErrFamilyWriteUnconfirmed) {
 		return domain.FamilySnapshot{}, err
 	}
-	confirmedByWrite := err == nil && removeResponseConfirmed(writeRes, dsid)
-	if confirmedByWrite {
-		if fastDetails, ok := detailsFromRemoveResponse(writeRes, creds); ok {
+	if err == nil {
+		if fastDetails, ok := detailsFromRemoveResponse(writeRes, creds); ok && before.confirmsRemoval(rosterFromDetails(fastDetails, creds), dsid) {
 			return f.confirmedMemberSnapshot(ctx, creds, urls, fastDetails)
 		}
 	}
 	details, confirmErr := f.confirmRoster(ctx, creds, urls, 4, func(r familyRoster) bool {
-		_, stillMatches := r.matchingMemberIdentity(dsid, emails...)
-		if !r.bound || !r.selfOrganizer || r.id != before.id || stillMatches != 0 || len(r.members) != len(before.members)-1 {
-			return false
-		}
-		for _, entry := range r.members {
-			entryObj := familyObject(entry)
-			entryDSID := numericDSID(entryObj["member-dsid"])
-			if entryDSID == "" {
-				entryDSID = numericDSID(extractMemberDSID(entryObj))
-			}
-			if entryDSID == dsid {
-				return false
-			}
-		}
-		return true
+		return before.confirmsRemoval(r, dsid)
 	})
 	if confirmErr != nil {
-		if confirmedByWrite {
-			if fallbackDetails, ok := detailsFromRemoveResponse(writeRes, creds); ok {
-				return f.confirmedMemberSnapshot(ctx, creds, urls, fallbackDetails)
-			}
-		}
 		return domain.FamilySnapshot{}, confirmErr
 	}
 	return f.confirmedMemberSnapshot(ctx, creds, urls, details)
