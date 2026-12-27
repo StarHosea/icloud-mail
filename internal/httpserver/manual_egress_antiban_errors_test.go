@@ -77,9 +77,10 @@ func TestEgressCircuitOpenDetailedAndBareErrorMapping(t *testing.T) {
 
 	type errorEnvelope struct {
 		Error struct {
-			Code    string         `json:"code"`
-			Message string         `json:"message"`
-			Details map[string]any `json:"details"`
+			Code      string         `json:"code"`
+			Message   string         `json:"message"`
+			MessageZh string         `json:"message_zh"`
+			Details   map[string]any `json:"details"`
 		} `json:"error"`
 	}
 
@@ -182,11 +183,11 @@ func TestEgressCircuitOpenDetailedAndBareErrorMapping(t *testing.T) {
 			if env.Error.Code != "EGRESS_CIRCUIT_OPEN" {
 				t.Fatalf("code=%q want EGRESS_CIRCUIT_OPEN", env.Error.Code)
 			}
-			if !strings.Contains(env.Error.Message, tc.wantReasonLabel) {
-				t.Fatalf("message=%q missing reason label %q", env.Error.Message, tc.wantReasonLabel)
+			if !strings.Contains(env.Error.MessageZh, tc.wantReasonLabel) {
+				t.Fatalf("message_zh=%q missing reason label %q", env.Error.MessageZh, tc.wantReasonLabel)
 			}
-			if !strings.Contains(env.Error.Message, "系统设置 → 防封熔断面板一键解除或切换代理") {
-				t.Fatalf("message=%q missing panel hint", env.Error.Message)
+			if !strings.Contains(env.Error.MessageZh, "系统设置 → 防封熔断面板一键解除或切换代理") {
+				t.Fatalf("message_zh=%q missing panel hint", env.Error.MessageZh)
 			}
 			if tc.wantRetrySec > 0 {
 				if env.Error.Details["retry_after_seconds"] != tc.wantRetrySec {
@@ -221,7 +222,7 @@ func TestEgressCircuitOpenDetailedAndBareErrorMapping(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if env.Error.Code != "EGRESS_CIRCUIT_OPEN" || env.Error.Message != "当前出口暂缓请求，请稍后重试" {
+		if env.Error.Code != "EGRESS_CIRCUIT_OPEN" || env.Error.MessageZh != "当前出口暂缓请求，请稍后重试" {
 			t.Fatalf("unexpected bare error: %+v", env.Error)
 		}
 		if env.Error.Details != nil {
@@ -308,9 +309,10 @@ func TestAntiBanCooldownRetryAfterHeaderAndDetails(t *testing.T) {
 			}
 			var env struct {
 				Error struct {
-					Code    string         `json:"code"`
-					Message string         `json:"message"`
-					Details map[string]any `json:"details"`
+					Code      string         `json:"code"`
+					Message   string         `json:"message"`
+					MessageZh string         `json:"message_zh"`
+					Details   map[string]any `json:"details"`
 				} `json:"error"`
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
@@ -319,8 +321,8 @@ func TestAntiBanCooldownRetryAfterHeaderAndDetails(t *testing.T) {
 			if env.Error.Code != tc.wantCode {
 				t.Fatalf("code=%q want %q", env.Error.Code, tc.wantCode)
 			}
-			if !strings.Contains(env.Error.Message, tc.wantMsgPart) {
-				t.Fatalf("message=%q missing %q", env.Error.Message, tc.wantMsgPart)
+			if !strings.Contains(env.Error.MessageZh, tc.wantMsgPart) {
+				t.Fatalf("message_zh=%q missing %q", env.Error.MessageZh, tc.wantMsgPart)
 			}
 			if env.Error.Details["retry_after_seconds"] != tc.wantSec {
 				t.Fatalf("details.retry_after_seconds=%v want %v", env.Error.Details["retry_after_seconds"], tc.wantSec)
@@ -373,9 +375,10 @@ func TestAdminSelfHealCooldownRetryAfterAndDetails(t *testing.T) {
 	}
 	var env struct {
 		Error struct {
-			Code    string         `json:"code"`
-			Message string         `json:"message"`
-			Details map[string]any `json:"details"`
+			Code      string         `json:"code"`
+			Message   string         `json:"message"`
+			MessageZh string         `json:"message_zh"`
+			Details   map[string]any `json:"details"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
@@ -384,8 +387,8 @@ func TestAdminSelfHealCooldownRetryAfterAndDetails(t *testing.T) {
 	if env.Error.Code != "SELF_HEAL_COOLDOWN" {
 		t.Fatalf("code=%q want SELF_HEAL_COOLDOWN", env.Error.Code)
 	}
-	if !strings.Contains(env.Error.Message, "42") {
-		t.Fatalf("message=%q should contain remaining seconds 42", env.Error.Message)
+	if !strings.Contains(env.Error.MessageZh, "42") {
+		t.Fatalf("message_zh=%q should contain remaining seconds 42", env.Error.MessageZh)
 	}
 	if env.Error.Details["retry_after_seconds"] != float64(42) {
 		t.Fatalf("details.retry_after_seconds=%v want 42", env.Error.Details["retry_after_seconds"])
@@ -503,8 +506,9 @@ func TestAdminAPISyncAccountManualSyncAndQuarantinedMapping(t *testing.T) {
 		}
 		var env struct {
 			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
+				Code      string `json:"code"`
+				Message   string `json:"message"`
+				MessageZh string `json:"message_zh"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
@@ -514,8 +518,8 @@ func TestAdminAPISyncAccountManualSyncAndQuarantinedMapping(t *testing.T) {
 			t.Fatalf("code=%q want ACCOUNT_SELF_HEAL_ISOLATED", env.Error.Code)
 		}
 		wantMsg := "该账号当前处于自愈隔离状态，请确认代理或账号状态后使用「探针恢复」或手动重试"
-		if env.Error.Message != wantMsg {
-			t.Fatalf("message=%q want %q", env.Error.Message, wantMsg)
+		if env.Error.MessageZh != wantMsg {
+			t.Fatalf("message_zh=%q want %q", env.Error.MessageZh, wantMsg)
 		}
 	})
 }
@@ -545,9 +549,10 @@ func TestAdminAPIFinishAppleFailureAntiBanRetryAfterAndDetails(t *testing.T) {
 	}
 	var env struct {
 		Error struct {
-			Code    string         `json:"code"`
-			Message string         `json:"message"`
-			Details map[string]any `json:"details"`
+			Code      string         `json:"code"`
+			Message   string         `json:"message"`
+			MessageZh string         `json:"message_zh"`
+			Details   map[string]any `json:"details"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
@@ -556,8 +561,8 @@ func TestAdminAPIFinishAppleFailureAntiBanRetryAfterAndDetails(t *testing.T) {
 	if env.Error.Code != "EGRESS_CIRCUIT_OPEN" {
 		t.Fatalf("code=%q want EGRESS_CIRCUIT_OPEN", env.Error.Code)
 	}
-	if !strings.Contains(env.Error.Message, "共享出口多号触发风控级联") || !strings.Contains(env.Error.Message, "约 2 分钟后自动恢复") {
-		t.Fatalf("unexpected message: %q", env.Error.Message)
+	if !strings.Contains(env.Error.MessageZh, "共享出口多号触发风控级联") || !strings.Contains(env.Error.MessageZh, "约 2 分钟后自动恢复") {
+		t.Fatalf("unexpected message_zh: %q", env.Error.MessageZh)
 	}
 	if env.Error.Details["reason"] != "risk_cascade" || env.Error.Details["scope"] != "shared" ||
 		env.Error.Details["retry_after_seconds"] != float64(120) || env.Error.Details["tripped_by_risk"] != true {

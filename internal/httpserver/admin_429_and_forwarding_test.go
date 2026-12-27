@@ -212,20 +212,19 @@ func TestRateLimitAndRetryAfterAcrossHTTPExits(t *testing.T) {
 	srv := &Server{now: func() time.Time { return now }}
 	adminSession := domain.Session{AdminID: 1, Username: "root"}
 
-	decodeBody := func(t *testing.T, w *httptest.ResponseRecorder) (code, msg, msgZh, msgEn string) {
+	decodeBody := func(t *testing.T, w *httptest.ResponseRecorder) (code, msg, msgZh string) {
 		t.Helper()
 		var payload struct {
 			Error struct {
 				Code      string `json:"code"`
 				Message   string `json:"message"`
 				MessageZh string `json:"message_zh"`
-				MessageEn string `json:"message_en"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
 			t.Fatalf("unmarshal response: %v body=%s", err, w.Body.String())
 		}
-		return payload.Error.Code, payload.Error.Message, payload.Error.MessageZh, payload.Error.MessageEn
+		return payload.Error.Code, payload.Error.Message, payload.Error.MessageZh
 	}
 
 	t.Run("admin_apple_api_finish_failure_sets_retry_after_and_distinguishes_codes", func(t *testing.T) {
@@ -299,15 +298,15 @@ func TestRateLimitAndRetryAfterAcrossHTTPExits(t *testing.T) {
 				if got := w.Header().Get("Retry-After"); got != tc.wantRetryAfter {
 					t.Fatalf("Retry-After=%q want=%q body=%s", got, tc.wantRetryAfter, w.Body.String())
 				}
-				code, _, msgZh, msgEn := decodeBody(t, w)
+				code, msg, msgZh := decodeBody(t, w)
 				if code != tc.wantCode {
 					t.Fatalf("code=%q want=%q", code, tc.wantCode)
 				}
 				if !strings.Contains(msgZh, tc.wantZhSubstr) {
 					t.Fatalf("message_zh=%q missing %q", msgZh, tc.wantZhSubstr)
 				}
-				if !strings.Contains(msgEn, tc.wantEnSubstr) {
-					t.Fatalf("message_en=%q missing %q", msgEn, tc.wantEnSubstr)
+				if !strings.Contains(msg, tc.wantEnSubstr) {
+					t.Fatalf("message=%q missing %q", msg, tc.wantEnSubstr)
 				}
 				if tc.forbidZhSubstr != "" && strings.Contains(msgZh, tc.forbidZhSubstr) {
 					t.Fatalf("message_zh=%q must not contain %q", msgZh, tc.forbidZhSubstr)
@@ -412,7 +411,7 @@ func TestRateLimitAndRetryAfterAcrossHTTPExits(t *testing.T) {
 				if got := w.Header().Get("Retry-After"); got != tc.wantRetryAfter {
 					t.Fatalf("Retry-After=%q want=%q body=%s", got, tc.wantRetryAfter, w.Body.String())
 				}
-				code, _, msgZh, _ := decodeBody(t, w)
+				code, _, msgZh := decodeBody(t, w)
 				if code != tc.wantCode {
 					t.Fatalf("code=%q want=%q body=%s", code, tc.wantCode, w.Body.String())
 				}
@@ -460,7 +459,6 @@ func TestHMEConnectionRetryWaitHeaderAndBilingualCopy(t *testing.T) {
 			Code      string `json:"code"`
 			Message   string `json:"message"`
 			MessageZh string `json:"message_zh"`
-			MessageEn string `json:"message_en"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
@@ -472,11 +470,8 @@ func TestHMEConnectionRetryWaitHeaderAndBilingualCopy(t *testing.T) {
 	if !strings.Contains(payload.Error.MessageZh, "本地自动连接冷却中") || strings.Contains(payload.Error.MessageZh, "Apple") {
 		t.Fatalf("unexpected zh copy: %q", payload.Error.MessageZh)
 	}
-	if !strings.Contains(payload.Error.MessageEn, "Local auto-connection cooldown") || strings.Contains(payload.Error.MessageEn, "Apple") {
-		t.Fatalf("unexpected en copy: %q", payload.Error.MessageEn)
-	}
-	if payload.Error.Message != payload.Error.MessageEn {
-		t.Fatalf("expected English primary message for Accept-Language en-US, got %q", payload.Error.Message)
+	if !strings.Contains(payload.Error.Message, "Local auto-connection cooldown") || strings.Contains(payload.Error.Message, "Apple") {
+		t.Fatalf("unexpected English copy: %q", payload.Error.Message)
 	}
 }
 

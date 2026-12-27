@@ -249,18 +249,17 @@ func (s *Server) authenticateOTPRequest(c *gin.Context) (otpRequestContext, bool
 	} else if len(queryTokens) == 1 {
 		token := queryTokens[0]
 		if aliasID, clientID, isProjectToken := secure.ProjectOTPTokenIdentity(token); isProjectToken {
-			alias, lookupErr := s.store.GetAlias(c.Request.Context(), aliasID)
+			binding, err = s.store.GetMailboxIdentityByAliasID(c.Request.Context(), aliasID)
 			switch {
-			case lookupErr != nil:
-				err = lookupErr
-			case !s.cipher.VerifyProjectOTPToken(token, aliasID, alias.APIKeyHash, clientID):
+			case err != nil:
+				// Keep the database error distinct from an invalid derived token.
+			case !s.cipher.VerifyProjectOTPToken(token, aliasID, binding.Alias.APIKeyHash, clientID):
 				err = store.ErrNotFound
 			default:
 				project, err = s.store.VerifyPoolProjectOTPAccess(c.Request.Context(), clientID, aliasID)
 				if err == nil {
 					projectID = project.ID
 					pickupScope = "proj:" + project.ID
-					binding, err = s.store.GetMailboxIdentityByAPIKeyHash(c.Request.Context(), alias.APIKeyHash)
 				}
 			}
 		} else if validAPIKey(token) {
@@ -268,14 +267,12 @@ func (s *Server) authenticateOTPRequest(c *gin.Context) (otpRequestContext, bool
 			if !candidate {
 				err = store.ErrNotFound
 			} else {
-				alias, lookupErr := s.store.GetAlias(c.Request.Context(), aliasID)
+				binding, err = s.store.GetMailboxIdentityByAliasID(c.Request.Context(), aliasID)
 				switch {
-				case lookupErr != nil:
-					err = lookupErr
-				case !s.cipher.VerifyOTPToken(token, aliasID, alias.APIKeyHash):
+				case err != nil:
+					// Keep the database error distinct from an invalid derived token.
+				case !s.cipher.VerifyOTPToken(token, aliasID, binding.Alias.APIKeyHash):
 					err = store.ErrNotFound
-				default:
-					binding, err = s.store.GetMailboxIdentityByAPIKeyHash(c.Request.Context(), alias.APIKeyHash)
 				}
 			}
 		} else {

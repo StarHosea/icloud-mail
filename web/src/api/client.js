@@ -78,7 +78,7 @@ export function notifyUnauthorizedError(error, { handleUnauthorized = true, trea
 
 export function resolveLocalizedEnvelopeMessage(envelope = {}, fallbackMessage = "", activeLocale = getCurrentLocale()) {
   const localizedMsg = String(activeLocale || "").toLowerCase().startsWith("en")
-    ? envelope?.message_en || envelope?.message
+    ? envelope?.message
     : envelope?.message_zh || envelope?.message;
   return resolveEnvelopeErrorMessage(localizedMsg, envelope?.details, fallbackMessage);
 }

@@ -3,25 +3,7 @@ package httpserver
 import (
 	"strings"
 	"unicode"
-
-	"github.com/gin-gonic/gin"
 )
-
-func requestPrefersEnglish(c *gin.Context) bool {
-	if c == nil || c.Request == nil {
-		return false
-	}
-	for _, raw := range []string{c.Query("lang"), c.GetHeader("X-UI-Locale"), c.GetHeader("X-Locale"), c.GetHeader("Accept-Language")} {
-		first := strings.ToLower(strings.TrimSpace(strings.SplitN(strings.SplitN(raw, ",", 2)[0], ";", 2)[0]))
-		if first == "en" || strings.HasPrefix(first, "en-") || strings.HasPrefix(first, "en_") {
-			return true
-		}
-		if first == "zh" || strings.HasPrefix(first, "zh-") || strings.HasPrefix(first, "zh_") {
-			return false
-		}
-	}
-	return false
-}
 
 func containsCJK(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0

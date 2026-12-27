@@ -1032,9 +1032,8 @@ paths:
               example:
                 error:
                   code: OTP_NOT_FOUND
-                  message: 无验证码
+                  message: No verification code available
                   message_zh: 无验证码
-                  message_en: No verification code available
                   request_id: example-request-id
         "429": {$ref: "#/components/responses/RateLimited"}
         "503": {$ref: "#/components/responses/Unavailable"}
@@ -11181,12 +11180,16 @@ components:
         error:
           type: object
           additionalProperties: false
-          required: [code, message, request_id]
+          required: [code, message, message_zh, request_id]
           properties:
             code:
               type: string
             message:
               type: string
+              description: 英文错误信息。
+            message_zh:
+              type: string
+              description: 中文错误信息。
             request_id:
               type: string
             details:

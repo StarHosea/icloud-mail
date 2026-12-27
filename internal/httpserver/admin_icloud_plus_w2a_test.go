@@ -36,9 +36,10 @@ func TestAdminICloudPlus_StoreUpstream204StructuredDiagnostics(t *testing.T) {
 		}
 		var body struct {
 			Error struct {
-				Code    string         `json:"code"`
-				Message string         `json:"message"`
-				Details map[string]any `json:"details"`
+				Code      string         `json:"code"`
+				Message   string         `json:"message"`
+				MessageZh string         `json:"message_zh"`
+				Details   map[string]any `json:"details"`
 			} `json:"error"`
 		}
 		if decErr := json.Unmarshal(w.Body.Bytes(), &body); decErr != nil {
@@ -47,8 +48,8 @@ func TestAdminICloudPlus_StoreUpstream204StructuredDiagnostics(t *testing.T) {
 		if body.Error.Code != applenative.ErrStoreRejected.Error() {
 			t.Fatalf("code=%q want %q", body.Error.Code, applenative.ErrStoreRejected.Error())
 		}
-		if !strings.Contains(body.Error.Message, "HTTP 204") || !strings.Contains(body.Error.Message, "非验证码错误") {
-			t.Fatalf("message %q should distinguish HTTP 204 from invalid verification code", body.Error.Message)
+		if !strings.Contains(body.Error.MessageZh, "HTTP 204") || !strings.Contains(body.Error.MessageZh, "非验证码错误") {
+			t.Fatalf("message_zh %q should distinguish HTTP 204 from invalid verification code", body.Error.MessageZh)
 		}
 		if body.Error.Details["stage"] != "auth_code" ||
 			body.Error.Details["upstream_status"] != float64(http.StatusNoContent) ||

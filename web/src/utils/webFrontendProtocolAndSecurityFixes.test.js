@@ -210,9 +210,8 @@ test("#74-5d detectAdminBasePath handles reverse proxy subpath and CSV export no
         JSON.stringify({
           error: {
             code: "unauthorized",
-            message: "需要登录",
+            message: "Session expired, please sign in again",
             message_zh: "需要登录",
-            message_en: "Session expired, please sign in again",
           },
         }),
         { status: 401, headers: { "content-type": "application/json" } },

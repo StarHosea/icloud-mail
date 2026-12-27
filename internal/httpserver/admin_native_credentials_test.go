@@ -56,8 +56,8 @@ func TestDeviceFirstGSAStatusClassification(t *testing.T) {
 				var body struct {
 					Error struct {
 						Code      string         `json:"code"`
+						Message   string         `json:"message"`
 						MessageZH string         `json:"message_zh"`
-						MessageEN string         `json:"message_en"`
 						RequestID string         `json:"request_id"`
 						Details   map[string]any `json:"details"`
 					} `json:"error"`
@@ -72,7 +72,7 @@ func TestDeviceFirstGSAStatusClassification(t *testing.T) {
 					t.Fatalf("Apple status code lost: %s", w.Body.String())
 				}
 				if tc.kind == applenative.ErrInvalidCredentials &&
-					(body.Error.MessageZH != "Apple ID 密码未通过认证" || body.Error.MessageEN != "Apple ID password authentication failed") {
+					(body.Error.MessageZH != "Apple ID 密码未通过认证" || body.Error.Message != "Apple ID password authentication failed") {
 					t.Fatalf("unexpected credentials message: %s", w.Body.String())
 				}
 				if tc.wrapped && body.Error.Details["stage"] != "gsa_complete" {

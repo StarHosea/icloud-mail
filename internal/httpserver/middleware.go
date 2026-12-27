@@ -519,15 +519,10 @@ type errorEnvelopeOptions struct {
 
 func writeErrorEnvelopeEx(c *gin.Context, status int, code, message string, opts errorEnvelopeOptions) {
 	msgZH, msgEN := localizeAPIErrorMessage(code, message)
-	outMsg := message
-	if requestPrefersEnglish(c) {
-		outMsg = msgEN
-	}
 	errBody := gin.H{
 		"code":       code,
-		"message":    outMsg,
+		"message":    msgEN,
 		"message_zh": msgZH,
-		"message_en": msgEN,
 		"request_id": requestID(c),
 	}
 	if opts.Details != nil {

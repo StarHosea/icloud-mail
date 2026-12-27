@@ -48,11 +48,7 @@ func TestOTPResult(t *testing.T) {
 			records := selectOTPRecords(tc.records, tc.latest, now, tc.maxAge)
 			done := s.writeOTPResult(c, records, tc.latest, tc.final)
 			if tc.want == none {
-				msg := none
-				if tc.name == "expired" {
-					msg = "No verification code available"
-				}
-				want := map[string]string{"code": "OTP_NOT_FOUND", "message": msg, "message_zh": none, "message_en": "No verification code available", "request_id": "test-id"}
+				want := map[string]string{"code": "OTP_NOT_FOUND", "message": "No verification code available", "message_zh": none, "request_id": "test-id"}
 				var body map[string]map[string]string
 				if !done || w.Code != 404 || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body) != 1 || !maps.Equal(body["error"], want) {
 					t.Fatalf("done=%v status=%d body=%s", done, w.Code, w.Body.String())

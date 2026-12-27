@@ -38,6 +38,20 @@ func (s *Store) GetMailboxIdentityByAPIKeyHash(ctx context.Context, apiKeyHash [
 	return s.mailboxByAPIKeyHash(ctx, apiKeyHash, false)
 }
 
+// GetMailboxIdentityByAliasID resolves only the credential and ownership
+// fields needed to validate a derived mailbox token. In particular, it avoids
+// the administrative alias projection, which also joins mail groups, receive
+// revisions, and archived messages that are irrelevant to token validation.
+func (s *Store) GetMailboxIdentityByAliasID(ctx context.Context, aliasID int64) (domain.MailboxBinding, error) {
+	if aliasID < 1 {
+		return domain.MailboxBinding{}, ErrNotFound
+	}
+	if err := ctx.Err(); err != nil {
+		return domain.MailboxBinding{}, err
+	}
+	return s.readMailboxBinding(ctx, mailboxIdentityByAliasIDQuery, aliasID, false)
+}
+
 func (s *Store) mailboxByAPIKeyHash(ctx context.Context, apiKeyHash []byte, includeMessage bool) (domain.MailboxBinding, error) {
 	if len(apiKeyHash) == 0 {
 		return domain.MailboxBinding{}, ErrNotFound
@@ -71,6 +85,9 @@ var (
 	mailboxIdentityQuery = `SELECT ` +
 		strings.ReplaceAll(mailboxIdentityAliasColumns, "ac.", "a.") + ", " + mailboxIdentityAccountColumns +
 		mailboxJoin + ` WHERE al.api_key_hash = $1`
+	mailboxIdentityByAliasIDQuery = `SELECT ` +
+		strings.ReplaceAll(mailboxIdentityAliasColumns, "ac.", "a.") + ", " + mailboxIdentityAccountColumns +
+		mailboxJoin + ` WHERE al.id = $1`
 	mailboxDetailsColumns = `SELECT ` +
 		strings.ReplaceAll(aliasColumns, "ac.", "a.") + ", " + accountColumns
 	mailboxBindingQuery = mailboxDetailsColumns + `,
