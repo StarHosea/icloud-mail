@@ -122,6 +122,8 @@ func Run(cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	hme.SetAntiBanGuard(service)
+	service.SetAccountRiskWake(hme.NotifyAutomaticLogin)
 	ConfigureDeviceFirst(hme, service)
 	web, err := httpserver.New(db, cipher, cfg, logger, func(int64) error { return nil })
 	if err != nil {

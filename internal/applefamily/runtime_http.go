@@ -93,7 +93,7 @@ func RuntimeRoute(requestPath, adminPath string, methods ...string) bool {
 		return len(methods) == 0 || methods[0] == http.MethodGet
 	}
 	switch parts[2] {
-	case "goals/prepare_hme", "goals/prepare_family", "goals/connect_store":
+	case "aliases/sync", "goals/prepare_hme", "goals/prepare_family", "goals/connect_store":
 		return len(methods) == 0 || methods[0] == http.MethodPost
 	}
 	for _, resource := range []string{"apple-aps", "apple-device", "apple-native-auth", "device-onboard", "readiness", "hme-connection", "family", "icloud-plus", "apple-auth", "apple-account-auth", "auto-login", "forward-routes", "reachable-emails"} {

@@ -13,6 +13,7 @@ import (
 
 	"icloud-api/internal/apple"
 	"icloud-api/internal/domain"
+	"icloud-api/internal/netproxy"
 	"icloud-api/internal/store"
 )
 
@@ -244,8 +245,18 @@ func (syncNativeWithoutEndpoint) NativeHMEDirectReady(context.Context, int64) (b
 	return false, nil
 }
 
+type syncLoginClient struct {
+	syncAccountClient
+	accountClient
+	signIn func(string) (apple.AccountSession, bool, error)
+}
+
+func (c syncLoginClient) SignInAccount(_ context.Context, id, _ string, _ apple.Region, _ *apple.AccountSession) (apple.AccountSession, bool, error) {
+	return c.signIn(id)
+}
+
 func TestSyncRequestsIndependentAccountDirectory(t *testing.T) {
-	for _, failure := range []string{"missing-service", "exchange-421", "terms", "throttled", "login-blocked"} {
+	for _, failure := range []string{"missing-service", "exchange-421", "terms", "throttled", "login-blocked", "manual", "manual-rejected", "manual-cooldown"} {
 		t.Run(failure, func(t *testing.T) {
 			now := time.Now()
 			svc, base := newTestDemandService(t, now, domain.AccountAutoLoginState{AccountID: 401, Channel: domain.AutoLoginChannelAppleAccount, ConfigRevision: 1, Status: "idle"})
@@ -292,7 +303,46 @@ func TestSyncRequestsIndependentAccountDirectory(t *testing.T) {
 			}}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
+			signIns := 0
+			if strings.HasPrefix(failure, "manual") {
+				ctx = netproxy.WithManualEgress(ctx)
+				WithTrustedDeviceCodeContext(apple.WithTrustedDeviceVerification)(svc)
+				if failure == "manual-cooldown" {
+					next := now.Add(time.Minute)
+					state := repo.autoStates[domain.AutoLoginChannelAppleAccount]
+					state.NextAttemptAt, state.Status = &next, "retry_wait"
+					repo.autoStates[state.Channel] = state
+				}
+				svc.client = syncLoginClient{syncAccountClient: svc.client.(syncAccountClient), signIn: func(id string) (apple.AccountSession, bool, error) {
+					signIns++
+					if failure == "manual-rejected" {
+						return apple.AccountSession{}, false, &apple.Error{StatusCode: http.StatusTooManyRequests, Kind: apple.ErrRateLimited}
+					}
+					return apple.AccountSession{AppleID: id, Region: apple.RegionChina, APIKey: "key", SCNT: "scnt",
+						AuthenticatedAt: now, RefreshedAt: now, ExpiresAt: now.Add(time.Hour)}, false, nil
+				}}
+			}
 			result, err := svc.SyncAliases(ctx, 401)
+			if strings.HasPrefix(failure, "manual") {
+				if len(repo.demands) != 0 || !repo.webSession.Authenticated {
+					t.Fatal("manual fallback must not queue another login or clear Web")
+				}
+				switch failure {
+				case "manual-rejected":
+					if signIns != 1 || !errors.Is(err, ErrRateLimited) || repo.imported != nil {
+						t.Fatalf("unexpected rejection: %d calls, %v", signIns, err)
+					}
+				case "manual-cooldown":
+					if signIns != 0 || !errors.Is(err, ErrHMEConnectionRetryWait) || repo.imported != nil {
+						t.Fatalf("unexpected retry: %d calls, %v", signIns, err)
+					}
+				default:
+					if err != nil || signIns != 1 || result.DirectorySource != "apple_account" || len(repo.imported) != 1 {
+						t.Fatalf("unexpected manual sync: %d calls, %v", signIns, err)
+					}
+				}
+				return
+			}
 			if failure == "login-blocked" {
 				if !errors.Is(err, blocked) || len(repo.demands) != 0 || repo.imported != nil {
 					t.Fatalf("blocked login queued or error lost: %v", err)

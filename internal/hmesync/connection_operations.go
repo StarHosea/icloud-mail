@@ -7,6 +7,7 @@ import (
 
 	"icloud-api/internal/apple"
 	"icloud-api/internal/domain"
+	"icloud-api/internal/netproxy"
 	"icloud-api/internal/store"
 )
 
@@ -95,6 +96,50 @@ func (s *Service) ensureHMEOperation(ctx context.Context, id int64, intent, chan
 		return nil
 	}
 	channels := s.hmeRequiredChannels(x, intent, requiredChannel, hmeOperationDemand)
+	// A manual directory fallback already selected one channel and released
+	// the operation lock. Join the account's login directly so preparation
+	// errors reach the caller even if no worker publishes a checkpoint.
+	if intent == domain.HMEIntentSync && requiredChannel != "" && netproxy.ManualEgress(ctx) &&
+		x.configured && x.info.LocalDeviceReady && x.providers[requiredChannel] {
+		if err := s.hmePendingOperationError(x, intent, channels); err != nil {
+			return err
+		}
+		loginCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		key := keepAliveRecoveryKey{accountID: id, channel: requiredChannel}
+		done, owner := s.automaticLoginFlight(key, true)
+		if owner {
+			defer s.finishAutomaticLoginFlight(key, done)
+		}
+		if owner && s.markLoginFlightStarted(key, done) {
+			if err := s.executeLoginChannel(loginCtx, x.config, requiredChannel, nil, true, nil); err != nil {
+				return err
+			}
+		} else if !owner {
+			// Never replay another request's failed login.
+			select {
+			case <-done:
+			case <-loginCtx.Done():
+				return loginCtx.Err()
+			}
+		} else {
+			return hmeOperationConnectionError(x.info, ErrHMEConnectionRetryWait)
+		}
+		current, err := s.readHMEConnection(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.config.Revision != x.config.Revision || !sameIdentity(identityOf(current.account), identityOf(x.account)) {
+			return wrapError(CodeAccountChanged, ErrAccountChanged, nil)
+		}
+		if !s.hmeConnectionSatisfies(current.info, intent, requiredChannel) {
+			if err := s.hmePendingOperationError(current, intent, channels); err != nil {
+				return err
+			}
+			return hmeOperationConnectionError(current.info, ErrHMEConnectionRetryWait)
+		}
+		return nil
+	}
 	canPromotePending := !x.configured && config.CredentialsCiphertext != "" && x.info.LocalDeviceReady
 	if !x.info.AutoConnectCapable && !canPromotePending {
 		if err := s.hmePendingOperationError(x, intent, channels); err != nil {

@@ -13,6 +13,14 @@ import (
 	"icloud-api/internal/store"
 )
 
+func TestRuntimeRoutesOnlyDirectorySyncToDeviceLoginWorker(t *testing.T) {
+	path := "/admin/api/v1/accounts/6/aliases"
+	if !RuntimeRoute(path+"/sync", "/admin", "POST") || RuntimeRoute(path+"/sync", "/admin", "GET") ||
+		RuntimeRoute(path, "/admin", "GET") || RuntimeRoute(path+"/delete", "/admin", "POST") {
+		t.Fatal("only directory sync should use the device runtime")
+	}
+}
+
 type runtimeScheduleStub struct {
 	scheduledRuntimeRepository
 	next              time.Time
