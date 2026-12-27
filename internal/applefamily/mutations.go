@@ -1073,6 +1073,37 @@ func (s *Service) RemoveFamilyMember(ctx context.Context, organizerID, targetID 
 			func(client *applenative.FamilyClient, ctx context.Context, creds applenative.FamilyCredentials) (domain.FamilySnapshot, error) {
 				return client.RemoveFamilyMemberWithIdentity(ctx, creds, targetDSID, candidateEmails...)
 			})
+		if err != nil && targetID > 0 && shouldFallbackRemoveToTargetLeave(err) {
+			// Apple occasionally rejects the organizer's removeFamilyMember request with
+			// its non-actionable "Cannot Complete Action" response even though the same
+			// adult member is allowed to leave the family using its own authenticated
+			// session. The target is a locally managed account here, and the organizer's
+			// roster above has already confirmed that it is neither the organizer nor a
+			// child account, so retry the intended removal through that equivalent path.
+			fallback, fallbackErr := s.LeaveFamily(ctx, targetID)
+			if fallbackErr != nil {
+				slog.WarnContext(ctx, "family_remove_member_target_leave_fallback_failed",
+					"organizer_id", organizerID,
+					"target_id", targetID,
+					"error", fallbackErr,
+				)
+				return err
+			}
+			if refreshed, refreshErr := s.GetFamilyStatus(ctx, organizerID); refreshErr == nil {
+				result = refreshed
+			} else {
+				// The removal is already confirmed by the target's leave request. Preserve
+				// that successful result if rebuilding the organizer's presentation state
+				// has a transient local read failure.
+				result = fallback
+				slog.WarnContext(ctx, "family_remove_member_target_leave_status_refresh_failed",
+					"organizer_id", organizerID,
+					"target_id", targetID,
+					"error", refreshErr,
+				)
+			}
+			err = nil
+		}
 		if err == nil && targetID != 0 {
 			finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer stop()
@@ -1090,6 +1121,11 @@ func (s *Service) RemoveFamilyMember(ctx context.Context, organizerID, targetID 
 		})
 	}
 	return result, err
+}
+
+func shouldFallbackRemoveToTargetLeave(err error) bool {
+	var precondition *applenative.FamilyPreconditionError
+	return errors.As(err, &precondition) && precondition != nil && precondition.Check == "action_cannot_be_completed"
 }
 
 func (s *Service) LeaveFamily(ctx context.Context, accountID int64) (FamilyStatus, error) {
