@@ -307,7 +307,10 @@ func classifyCandidateFromHeaderWithMode(
 		slog.Warn("跳过头部解析失败的候选邮件", "account_id", account.ID, "uid", candidate.uid, "reason", "malformed_header")
 		return archiveCandidate{}, false, nil
 	}
-	trustedHeader := nativeDeliveryHeader(header, parsedHeader.Header, account)
+	trustedHeader := trustedDeliveryHeader(header, parsedHeader.Header)
+	if !strongOnly {
+		trustedHeader = nativeDeliveryHeader(header, parsedHeader.Header, account)
+	}
 	allowWeak := settings.allowWeakRecipientHeaders
 	if strongOnly {
 		allowWeak = false
