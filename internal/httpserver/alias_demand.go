@@ -96,7 +96,38 @@ func (s *Server) reloadVerifiedMailboxIdentity(c *gin.Context, binding domain.Ma
 // Demand reads wait for one bounded target-alias fetch. Reloading the binding
 // prevents the same response from using pre-fetch mail or revoked credentials.
 func (s *Server) refreshDemandMailbox(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, bool) {
-	current, syncErr, handled := s.refreshDemandMailboxForSnapshot(c, binding)
+	return s.refreshDemandMailboxWithReload(c, binding, s.reloadVerifiedMailboxIdentity)
+}
+
+// refreshDemandOTPMailbox uses the narrow identity projection required by OTP
+// pickup, so legacy administrative fields cannot turn an authenticated archive
+// read into a false database outage.
+func (s *Server) refreshDemandOTPMailbox(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, bool) {
+	return s.refreshDemandMailboxWithReload(c, binding, func(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, bool) {
+		current, err := s.store.GetMailboxPickupIdentityByAPIKeyHash(c.Request.Context(), binding.Alias.APIKeyHash)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已更新或邮箱已停用")
+			} else {
+				s.logger.Error("复核按需取件验证码邮箱身份失败", "alias_id", binding.Alias.ID, "error", err, "request_id", requestID(c))
+				s.writeAPIError(c, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "数据库暂不可用")
+			}
+			return domain.MailboxBinding{}, false
+		}
+		if !current.Alias.Enabled || !current.Account.Enabled || current.Alias.ID != binding.Alias.ID || !secure.HashEqual(current.Alias.APIKeyHash, binding.Alias.APIKeyHash) {
+			s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已更新或邮箱已停用")
+			return domain.MailboxBinding{}, false
+		}
+		if current.Account.ReceiveMode == domain.ReceiveModeNone {
+			s.writeAPIError(c, http.StatusConflict, "RECEIVE_MODE_UNCONFIGURED", "该主号尚未配置收件方式")
+			return domain.MailboxBinding{}, false
+		}
+		return current, true
+	})
+}
+
+func (s *Server) refreshDemandMailboxWithReload(c *gin.Context, binding domain.MailboxBinding, reload func(*gin.Context, domain.MailboxBinding) (domain.MailboxBinding, bool)) (domain.MailboxBinding, bool) {
+	current, syncErr, handled := s.refreshDemandMailboxForSnapshotWithReload(c, binding, reload)
 	if handled {
 		return domain.MailboxBinding{}, false
 	}
@@ -112,6 +143,10 @@ func (s *Server) refreshDemandMailbox(c *gin.Context, binding domain.MailboxBind
 // reloads verified credentials. Transient sync failures are returned to the
 // caller so legacy snapshot endpoints can apply bounded freshness degradation.
 func (s *Server) refreshDemandMailboxForSnapshot(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, error, bool) {
+	return s.refreshDemandMailboxForSnapshotWithReload(c, binding, s.reloadVerifiedMailboxIdentity)
+}
+
+func (s *Server) refreshDemandMailboxForSnapshotWithReload(c *gin.Context, binding domain.MailboxBinding, reload func(*gin.Context, domain.MailboxBinding) (domain.MailboxBinding, bool)) (domain.MailboxBinding, error, bool) {
 	if !binding.Alias.Enabled || !binding.Account.Enabled {
 		s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已失效")
 		return domain.MailboxBinding{}, nil, true
@@ -145,13 +180,13 @@ func (s *Server) refreshDemandMailboxForSnapshot(c *gin.Context, binding domain.
 			s.writeAPIError(c, http.StatusServiceUnavailable, "SYNC_UNAVAILABLE", "本次按需取件尚未完成，请稍后刷新取件地址")
 			return domain.MailboxBinding{}, nil, true
 		}
-		current, ok := s.reloadVerifiedMailboxIdentity(c, binding)
+		current, ok := reload(c, binding)
 		if !ok {
 			return domain.MailboxBinding{}, nil, true
 		}
 		return current, err, false
 	}
-	current, ok := s.reloadVerifiedMailboxIdentity(c, binding)
+	current, ok := reload(c, binding)
 	if !ok {
 		return domain.MailboxBinding{}, nil, true
 	}

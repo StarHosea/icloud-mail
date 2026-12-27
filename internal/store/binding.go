@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"strings"
 
 	"icloud-api/internal/domain"
@@ -52,6 +54,28 @@ func (s *Store) GetMailboxIdentityByAliasID(ctx context.Context, aliasID int64) 
 	return s.readMailboxBinding(ctx, mailboxIdentityByAliasIDQuery, aliasID, false)
 }
 
+// GetMailboxPickupIdentityByAliasID reads the minimum stable identity needed
+// by public OTP pickup. It deliberately does not decode mailbox counters,
+// encrypted credentials, proxy configuration, or administrative projections:
+// none participate in derived-token verification or archive reads, and a
+// legacy value in one of those fields must not make an otherwise valid pickup
+// credential unusable.
+func (s *Store) GetMailboxPickupIdentityByAliasID(ctx context.Context, aliasID int64) (domain.MailboxBinding, error) {
+	if aliasID < 1 {
+		return domain.MailboxBinding{}, ErrNotFound
+	}
+	return s.readMailboxPickupIdentity(ctx, mailboxPickupIdentityByAliasIDQuery, aliasID)
+}
+
+// GetMailboxPickupIdentityByAPIKeyHash rechecks a public pickup credential
+// without coupling that recheck to unrelated administrative row fields.
+func (s *Store) GetMailboxPickupIdentityByAPIKeyHash(ctx context.Context, apiKeyHash []byte) (domain.MailboxBinding, error) {
+	if len(apiKeyHash) == 0 {
+		return domain.MailboxBinding{}, ErrNotFound
+	}
+	return s.readMailboxPickupIdentity(ctx, mailboxPickupIdentityByAPIKeyHashQuery, apiKeyHash)
+}
+
 func (s *Store) mailboxByAPIKeyHash(ctx context.Context, apiKeyHash []byte, includeMessage bool) (domain.MailboxBinding, error) {
 	if len(apiKeyHash) == 0 {
 		return domain.MailboxBinding{}, ErrNotFound
@@ -88,7 +112,11 @@ var (
 	mailboxIdentityByAliasIDQuery = `SELECT ` +
 		strings.ReplaceAll(mailboxIdentityAliasColumns, "ac.", "a.") + ", " + mailboxIdentityAccountColumns +
 		mailboxJoin + ` WHERE al.id = $1`
-	mailboxDetailsColumns = `SELECT ` +
+	mailboxPickupIdentityColumns = `al.id, al.account_id, al.address, al.api_key_hash, al.enabled,
+		a.id, a.enabled, a.receive_mode`
+	mailboxPickupIdentityByAliasIDQuery    = `SELECT ` + mailboxPickupIdentityColumns + mailboxJoin + ` WHERE al.id = $1`
+	mailboxPickupIdentityByAPIKeyHashQuery = `SELECT ` + mailboxPickupIdentityColumns + mailboxJoin + ` WHERE al.api_key_hash = $1`
+	mailboxDetailsColumns                  = `SELECT ` +
 		strings.ReplaceAll(aliasColumns, "ac.", "a.") + ", " + accountColumns
 	mailboxBindingQuery = mailboxDetailsColumns + `,
 		COALESCE(l.alias_id,0), COALESCE(l.uid_validity,0), COALESCE(l.uid,0), COALESCE(l.message_id,''),
@@ -102,6 +130,30 @@ var (
 type mailboxRow struct {
 	rowScanner
 	prefix []any
+}
+
+func (s *Store) readMailboxPickupIdentity(ctx context.Context, query string, arg any) (domain.MailboxBinding, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.MailboxBinding{}, err
+	}
+	var binding domain.MailboxBinding
+	var aliasEnabled, accountEnabled bool
+	if err := s.queryRowContext(ctx, query, arg).Scan(
+		&binding.Alias.ID, &binding.Alias.AccountID, &binding.Alias.Address, &binding.Alias.APIKeyHash, &aliasEnabled,
+		&binding.Account.ID, &accountEnabled, &binding.Account.ReceiveMode,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return domain.MailboxBinding{}, ErrNotFound
+		}
+		return domain.MailboxBinding{}, fmt.Errorf("scan mailbox pickup identity: %w", err)
+	}
+	if binding.Alias.ID < 1 || binding.Alias.AccountID < 1 || binding.Account.ID != binding.Alias.AccountID {
+		return domain.MailboxBinding{}, fmt.Errorf("scan mailbox pickup identity: invalid ownership")
+	}
+	binding.Alias.Enabled = aliasEnabled
+	binding.Account.Enabled = accountEnabled
+	binding.Account.ReceiveMode = domain.NormalizeReceiveMode(binding.Account.ReceiveMode)
+	return binding, nil
 }
 
 func (r mailboxRow) Scan(dest ...any) error {

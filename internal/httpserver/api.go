@@ -117,7 +117,7 @@ func (s *Server) otpHistory(c *gin.Context) {
 		}
 	}
 
-	binding, ok = s.refreshDemandMailbox(c, binding)
+	binding, ok = s.refreshDemandOTPMailbox(c, binding)
 	if !ok {
 		return
 	}
@@ -140,7 +140,7 @@ func (s *Server) writeOTPHistoryIfReady(c *gin.Context, reqCtx otpRequestContext
 		reqCtx.Filter.ProjectSenderFilter = project.SenderFilter
 		reqCtx.Filter.ProjectSubjectFilter = project.SubjectFilter
 	}
-	current, err := s.store.GetMailboxIdentityByAPIKeyHash(c.Request.Context(), reqCtx.Binding.Alias.APIKeyHash)
+	current, err := s.store.GetMailboxPickupIdentityByAPIKeyHash(c.Request.Context(), reqCtx.Binding.Alias.APIKeyHash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已更新或邮箱已停用")
@@ -249,7 +249,7 @@ func (s *Server) authenticateOTPRequest(c *gin.Context) (otpRequestContext, bool
 	} else if len(queryTokens) == 1 {
 		token := queryTokens[0]
 		if aliasID, clientID, isProjectToken := secure.ProjectOTPTokenIdentity(token); isProjectToken {
-			binding, err = s.store.GetMailboxIdentityByAliasID(c.Request.Context(), aliasID)
+			binding, err = s.store.GetMailboxPickupIdentityByAliasID(c.Request.Context(), aliasID)
 			switch {
 			case err != nil:
 				// Keep the database error distinct from an invalid derived token.
@@ -267,7 +267,7 @@ func (s *Server) authenticateOTPRequest(c *gin.Context) (otpRequestContext, bool
 			if !candidate {
 				err = store.ErrNotFound
 			} else {
-				binding, err = s.store.GetMailboxIdentityByAliasID(c.Request.Context(), aliasID)
+				binding, err = s.store.GetMailboxPickupIdentityByAliasID(c.Request.Context(), aliasID)
 				switch {
 				case err != nil:
 					// Keep the database error distinct from an invalid derived token.
