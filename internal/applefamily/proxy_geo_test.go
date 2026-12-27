@@ -361,3 +361,32 @@ func TestProxyMarketUsesLocalAccountEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshMissingLoginProxyProfile(t *testing.T) {
+	repo := newRefinementAntiBanRepo()
+	cipher := newRefinementCipher(t)
+	svc := New(repo, cipher, config.Config{}, nil)
+	defer svc.Close()
+	ciphertext, err := cipher.EncryptAccountProxyValue(71, "endpoint", "http://127.0.0.1:18080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := domain.Account{ID: 71, Enabled: true, Proxy: &domain.AccountProxyConfig{AccountID: 71, Enabled: true, EndpointCiphertext: ciphertext, Revision: 9}}
+	repo.accounts[71] = account
+	calls := 0
+	svc.SetProxyGeoProbeHooks([]string{"https://geo.test/"}, func(context.Context, netproxy.Config, string) (int, []byte, error) {
+		calls++
+		return 200, []byte(`{"success":true,"ip":"203.0.113.71","country_code":"US","connection":{"asn":7922,"org":"Comcast","isp":"Comcast"}}`), nil
+	})
+	svc.SetProxyDNSProbeHook(func(context.Context, netproxy.Config, string) (int, []byte, error) {
+		return 404, nil, nil
+	})
+	ctx := netproxy.WithManualEgress(context.Background())
+	if svc.RefreshMissingLoginProxyProfile(ctx, account, ErrDatacenterSensitiveBlocked) ||
+		svc.RefreshMissingLoginProxyProfile(context.Background(), account, ErrProxyGeoNotReady) || calls != 0 {
+		t.Fatal("must not re-probe an explicit rejection or a background request")
+	}
+	if !svc.RefreshMissingLoginProxyProfile(ctx, account, ErrProxyGeoNotReady) || calls != 1 || repo.getUpsertProfileCalls() != 1 {
+		t.Fatalf("missing proxy profile was not refreshed once: calls=%d", calls)
+	}
+}

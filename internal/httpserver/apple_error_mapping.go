@@ -102,6 +102,12 @@ var appleAntiBanRules = []appleAntiBanRule{
 		message: "当前防封策略要求使用独立代理，请先为账号配置专用代理",
 	},
 	{
+		target:  applefamily.ErrProxyGeoNotReady,
+		status:  http.StatusConflict,
+		code:    "PROXY_GEO_NOT_READY",
+		message: "代理出口尚未检测成功，请在代理设置中检测当前代理后再连接",
+	},
+	{
 		target:  applefamily.ErrCrossRegionSensitiveBlocked,
 		status:  http.StatusConflict,
 		code:    "CROSS_REGION_SENSITIVE_BLOCKED",

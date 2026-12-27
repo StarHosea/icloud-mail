@@ -102,11 +102,18 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 	)
 	orgCreds := familyTestCreds("org@example.com", "100001")
 	orgCreds.AnisetteHeaders["X-Apple-Requested-Partition"] = "1"
+	orgCreds.DeviceID = "cafe0001-1234-5678-9123-0123456789ab"
+	orgCreds.AnisetteHeaders["X-Mme-Device-Id"] = "stale-provider-id"
 	orgCreds.AnisetteHeaders["X-Apple-I-MD"] = "test-otp"
 	orgCreds.AnisetteHeaders["X-Apple-I-MD-M"] = "test-machine"
 	client := newFamilyTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/configurations/init":
+			if r.Host != "setup.icloud.com" || r.URL.Query().Get("context") != "settings" || r.Header.Get("Authorization") != "" ||
+				r.Header.Get("X-Apple-Requested-Partition") != "" || r.Header.Get("X-MMe-Device-Id") != strings.ToUpper(orgCreds.DeviceID) {
+				t.Error("wrong public settings configuration request")
+			}
+			http.SetCookie(w, &http.Cookie{Name: "setup-route", Value: "bound", Path: "/", Secure: true})
 			writeJSON(t, w, http.StatusOK, testURLBag())
 		case "/setup/family/getFamilyDetails":
 			if r.Host != "setup.icloud.com" || r.Header.Get("X-Apple-Family-GS-Token") != basicFamilyToken(orgCreds.DSID, orgCreds.FamilyToken) {
@@ -136,6 +143,9 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 				"family-members":      members,
 			})
 		case "/setup/family/removeFromFamily":
+			if cookie, err := r.Cookie("setup-route"); err != nil || cookie.Value != "bound" || r.Header.Get("X-MMe-Device-Id") != strings.ToUpper(orgCreds.DeviceID) {
+				t.Error("missing settings route or bound device identifier")
+			}
 			if r.Host != "setup.icloud.com" || r.Header.Get("Accept") != "application/json, text/plist, application/x-plist" {
 				t.Errorf("unexpected removal host or Accept: %s %s", r.Host, r.Header.Get("Accept"))
 			}
@@ -167,6 +177,21 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 		}
 	})
 
+	var writes, readbacks atomic.Int32
+	client.RemovalTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/setup/family/removeFromFamily":
+			writes.Add(1)
+		case "/setup/family/getFamilyDetails":
+			if !removed.Load() {
+				t.Error("initial roster lookup used the write transport")
+			}
+			readbacks.Add(1)
+		case "/configurations/init":
+			t.Error("settings lookup used the write transport")
+		}
+		return client.client.Transport.RoundTrip(req)
+	})
 	// 场景 1：仅传入登录邮箱（与 @icloud.com 别名不同）但携带 DSID，应通过 DSID 精准匹配。
 	snap, err := client.RemoveFamilyMemberWithIdentity(context.Background(), orgCreds, "200002", "login-only@gmail.com")
 	if err != nil {
@@ -204,6 +229,9 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 	}
 	if snap2.MembersCount != 1 || removeCalls.Load() != 1 {
 		t.Fatalf("expected count=1 and 1 call, got count=%d calls=%d", snap2.MembersCount, removeCalls.Load())
+	}
+	if writes.Load() != 2 || readbacks.Load() != 2 || client.client.Jar != nil {
+		t.Fatalf("unexpected private session lifetime: writes=%d readbacks=%d", writes.Load(), readbacks.Load())
 	}
 }
 

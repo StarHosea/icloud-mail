@@ -1153,6 +1153,10 @@ func (f *FamilyClient) RemoveFamilyMemberWithIdentity(ctx context.Context, creds
 		return domain.FamilySnapshot{}, ErrUpstreamService
 	}
 	defer clear(body)
+	if f.RemovalTransport != nil {
+		// Only the private removal client changes transport. Keep its jar.
+		f.client.Transport = f.RemovalTransport
+	}
 	writeRes, err := f.familyMutation(ctx, "removeFamilyMember", endpoint, body, creds, familyPlistMutation)
 	if err != nil && !errors.Is(err, ErrFamilyWriteUnconfirmed) {
 		return domain.FamilySnapshot{}, err

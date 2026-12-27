@@ -160,6 +160,20 @@ func (s *Service) ProbeAccountProxyEgressAsync(accountID int64) {
 	go s.probeClaimedProxyEgress(context.Background(), accountID, gen, false)
 }
 
+// RefreshMissingLoginProxyProfile only probes an unclassified proxy during
+// manual login. A probe attempt always requires a fresh policy check.
+func (s *Service) RefreshMissingLoginProxyProfile(ctx context.Context, account domain.Account, cause error) bool {
+	if !errors.Is(cause, ErrProxyGeoNotReady) || !netproxy.ManualEgress(ctx) || !proxyGeoEligible(account) {
+		return false
+	}
+	gen, ok := s.claimProxyGeoProbe(account.ID)
+	if !ok {
+		return false
+	}
+	s.probeClaimedProxyEgress(ctx, account.ID, gen, true)
+	return true
+}
+
 func (s *Service) probeClaimedProxyEgress(parent context.Context, accountID int64, gen uint64, staleOnly bool) {
 	defer s.releaseProxyGeoProbe(accountID, gen)
 	ctx, cancel := context.WithTimeout(parent, proxyGeoAccountTimeout)

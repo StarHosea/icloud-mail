@@ -171,14 +171,17 @@ func (c *FamilyBagCache) Invalidate(routeKey string) {
 // FamilyClient accepts a per-account transport. Native auth owns the transport
 // lifetime and routes it through that account's configured proxy.
 type FamilyClient struct {
-	client          *http.Client
-	BeforeWrite     func(context.Context) error
-	BagCache        *FamilyBagCache
-	RefreshAnisette func(ctx context.Context) (map[string]string, error)
-	confirmWait     time.Duration
-	attemptTimeout  time.Duration
-	confirmSleep    time.Duration
-	removingMember  bool
+	client *http.Client
+	// RemovalTransport is the same account's negotiated transport for the
+	// removal POST and its readback. Setup and initial lookup use HTTP/1.1.
+	RemovalTransport http.RoundTripper
+	BeforeWrite      func(context.Context) error
+	BagCache         *FamilyBagCache
+	RefreshAnisette  func(ctx context.Context) (map[string]string, error)
+	confirmWait      time.Duration
+	attemptTimeout   time.Duration
+	confirmSleep     time.Duration
+	removingMember   bool
 
 	rosterMu       sync.Mutex
 	rosterDSID     string
@@ -349,7 +352,8 @@ func (f *FamilyClient) removalSession() *FamilyClient {
 		client: &http.Client{Transport: f.client.Transport, Timeout: f.client.Timeout,
 			CheckRedirect: f.client.CheckRedirect, Jar: jar},
 		BeforeWrite: f.BeforeWrite, RefreshAnisette: f.RefreshAnisette, removingMember: true,
-		confirmWait: f.confirmWait, attemptTimeout: f.attemptTimeout, confirmSleep: f.confirmSleep,
+		RemovalTransport: f.RemovalTransport,
+		confirmWait:      f.confirmWait, attemptTimeout: f.attemptTimeout, confirmSleep: f.confirmSleep,
 	}
 }
 
@@ -438,6 +442,10 @@ func (f *FamilyClient) applyHeaders(req *http.Request, credentials FamilyCredent
 	profile := persona.HardwareProfile
 	networkUA := strings.TrimPrefix(profile.SetupUserAgent, "Setup/1.0 ")
 	if kind == familyBag {
+		if f.removingMember {
+			req.Header.Del("X-Apple-Requested-Partition")
+			req.Header.Set("X-MMe-Device-Id", strings.ToUpper(strings.TrimSpace(credentials.DeviceID)))
+		}
 		req.Header.Set("User-Agent", "Setup/1.0 "+networkUA)
 		if clientInfo != "" {
 			req.Header.Set("X-MMe-Client-Info", clientInfo)
@@ -483,7 +491,9 @@ func (f *FamilyClient) applyHeaders(req *http.Request, credentials FamilyCredent
 		req.Header.Set("X-Apple-ADSID", credentials.ADSID)
 		req.Header.Set("X-MMe-LoggedIn-AppleID", credentials.AppleID)
 		devID := strings.TrimSpace(lookupFamilyHeader(credentials.AnisetteHeaders, "X-Mme-Device-Id"))
-		if devID == "" {
+		if f.removingMember {
+			devID = strings.ToUpper(strings.TrimSpace(credentials.DeviceID))
+		} else if devID == "" {
 			devID = strings.TrimSpace(credentials.DeviceID)
 		}
 		if devID != "" {
@@ -1174,7 +1184,7 @@ func (f *FamilyClient) request(ctx context.Context, method, endpoint string, pay
 			doErr  error
 		)
 		if kind == familyBag {
-			// loadURLBag already manages its own CN->global candidate host fallback.
+			// loadURLBag already manages candidate host fallback.
 			req, reqErr := buildReq()
 			if reqErr != nil {
 				if anisetteErr != nil {
@@ -1498,11 +1508,19 @@ func (f *FamilyClient) loadURLBag(ctx context.Context, credentials FamilyCredent
 
 func (f *FamilyClient) loadURLBagWithSource(ctx context.Context, credentials FamilyCredentials) (map[string]any, string, bool, error) {
 	bagCreds := FamilyCredentials{AnisetteHeaders: credentials.AnisetteHeaders}
+	if f.removingMember {
+		bagCreds.DeviceID = credentials.DeviceID
+	}
 	routeKey := "global"
 	candidates := []string{familyConfigurationURL}
 	if preferChinaSetup("", credentials.AnisetteHeaders) {
 		routeKey = "cn"
 		candidates = []string{familyConfigurationCNURL, familyConfigurationURL}
+		// FamilyCircle starts with the public settings bag. A cookie from
+		// setup.icloud.com.cn cannot follow a setup.icloud.com endpoint.
+		if f.removingMember {
+			candidates = []string{familyConfigurationURL, familyConfigurationCNURL}
+		}
 	}
 	if cached, ok := f.BagCache.Get(routeKey); ok {
 		return cached, routeKey, true, nil

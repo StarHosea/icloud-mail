@@ -1123,6 +1123,18 @@ func (s *Service) SyncAliases(ctx context.Context, accountID int64) (SyncResult,
 		domain.NormalizeAutoLoginCodeSource(x.config.CodeSource) != domain.AutoLoginCodeSourceTrustedDeviceLocal {
 		return result, err
 	}
+	// A rejected login preflight never publishes a login attempt. Surface
+	// that rejection before queuing a demand that cannot complete.
+	if guardErr := s.checkAntiBanGuard(ctx, x.account, true); guardErr != nil {
+		if probe, ok := s.antiBan().(interface {
+			RefreshMissingLoginProxyProfile(context.Context, domain.Account, error) bool
+		}); ok && probe.RefreshMissingLoginProxyProfile(ctx, x.account, guardErr) {
+			guardErr = s.checkAntiBanGuard(ctx, x.account, true)
+		}
+		if guardErr != nil {
+			return result, guardErr
+		}
+	}
 	return s.syncAliasesOnce(ctx, accountID, channel)
 }
 

@@ -1239,6 +1239,7 @@ func (s *Service) openFamily(ctx context.Context, accountID int64) (*familyConne
 		return nil, err
 	}
 	client := applenative.NewFamilyClient(s.familyHTTPTransport(familyHTTP1Transport), familyTimeout)
+	client.RemovalTransport = s.familyHTTPTransport(transport)
 	if s.familyBagCache != nil {
 		client.BagCache = s.familyBagCache
 	}

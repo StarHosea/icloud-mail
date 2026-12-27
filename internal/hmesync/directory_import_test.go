@@ -245,7 +245,7 @@ func (syncNativeWithoutEndpoint) NativeHMEDirectReady(context.Context, int64) (b
 }
 
 func TestSyncRequestsIndependentAccountDirectory(t *testing.T) {
-	for _, failure := range []string{"missing-service", "exchange-421", "terms", "throttled"} {
+	for _, failure := range []string{"missing-service", "exchange-421", "terms", "throttled", "login-blocked"} {
 		t.Run(failure, func(t *testing.T) {
 			now := time.Now()
 			svc, base := newTestDemandService(t, now, domain.AccountAutoLoginState{AccountID: 401, Channel: domain.AutoLoginChannelAppleAccount, ConfigRevision: 1, Status: "idle"})
@@ -262,6 +262,10 @@ func TestSyncRequestsIndependentAccountDirectory(t *testing.T) {
 			}
 			repo.webSession = domain.AppleWebSession{AccountID: 401, AppleID: web.AppleID, Region: string(web.Region), Authenticated: true, LastValidatedAt: &now, Ciphertext: string(raw)}
 			svc.repo = repo
+			blocked := errors.New("login policy blocked")
+			if failure == "login-blocked" {
+				svc.SetAntiBanGuard(&stubAntiBanGuard{checkErr: blocked})
+			}
 			svc.SetNativeHMEBackend(syncNativeWithoutEndpoint{&fakeNativeForwardingBackend{
 				listFn: func(context.Context, int64) (apple.ListResult, error) {
 					if failure == "terms" || failure == "throttled" {
@@ -289,6 +293,12 @@ func TestSyncRequestsIndependentAccountDirectory(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			result, err := svc.SyncAliases(ctx, 401)
+			if failure == "login-blocked" {
+				if !errors.Is(err, blocked) || len(repo.demands) != 0 || repo.imported != nil {
+					t.Fatalf("blocked login queued or error lost: %v", err)
+				}
+				return
+			}
 			if failure == "terms" || failure == "throttled" {
 				if err == nil || len(repo.demands) > 0 || repo.imported != nil {
 					t.Fatal("should stop on terms or throttling")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -718,6 +719,7 @@ func TestWriteAppleAntiBanErrorMapping(t *testing.T) {
 		{"dedicated_proxy", applefamily.ErrDedicatedProxyRequired, http.StatusConflict, "DEDICATED_PROXY_REQUIRED"},
 		{"cross_region", applefamily.ErrCrossRegionSensitiveBlocked, http.StatusConflict, "CROSS_REGION_SENSITIVE_BLOCKED"},
 		{"datacenter", applefamily.ErrDatacenterSensitiveBlocked, http.StatusConflict, "DATACENTER_SENSITIVE_BLOCKED"},
+		{"pending_geo", errors.Join(applefamily.ErrProxyGeoNotReady, applefamily.ErrDatacenterSensitiveBlocked), http.StatusConflict, "PROXY_GEO_NOT_READY"},
 		{"reprovision_limit", applefamily.ErrAnisetteReprovisionRateLimited, http.StatusTooManyRequests, "ANISETTE_REPROVISION_RATE_LIMITED"},
 		{"aps_breaker", applefamily.ErrAPSReconnectBreakerOpen, http.StatusServiceUnavailable, "APS_RECONNECT_BREAKER_OPEN"},
 	}
