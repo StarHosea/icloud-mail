@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"icloud-api/internal/domain"
+	"icloud-api/internal/mail"
 )
 
 // OTPQueryFilter constrains OTP lookups for per-project and sub-address (+tag)
@@ -259,7 +260,20 @@ func (s *Store) ListAliasOTPsFiltered(
 		limit = maxOTPHistory
 	}
 	if s.Live != nil {
-		return s.liveOTPs(ctx, aliasID, rootAddress, filter, limit)
+		records, err := s.liveOTPs(ctx, aliasID, rootAddress, filter, limit)
+		if err == nil {
+			return records, nil
+		}
+		// A live read resolves the full mailbox configuration in addition to
+		// reading IMAP. If that auxiliary projection is temporarily unavailable,
+		// the durable archive remains a valid source for this repeatable OTP
+		// history read. Keep explicit live-state signals so callers can still
+		// request a refresh rather than silently serving a potentially stale
+		// snapshot.
+		if errors.Is(err, mail.ErrLiveUnavailable) || errors.Is(err, mail.ErrLiveChanged) ||
+			errors.Is(err, domain.ErrReceiveModeUnconfigured) {
+			return nil, err
+		}
 	}
 	tag := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(filter.Tag, "+")))
 
