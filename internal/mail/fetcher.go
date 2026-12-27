@@ -161,6 +161,7 @@ func (f *Fetcher) FetchAliasIncremental(ctx context.Context, account domain.Acco
 }
 
 type fetchSettings struct {
+	liveTiming                *liveTiming
 	pool                      *connectionPool
 	junkCache                 *junkMailboxCache
 	egressGuard               func(ctx context.Context, accountID int64) error

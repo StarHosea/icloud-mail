@@ -266,6 +266,7 @@ func leaseArchiveConnectionWithDial(ctx context.Context, accountID int64, addres
 	if client == nil {
 		if settings.nativeAuth != nil {
 			var err error
+			settings.liveTiming.enter("attestation")
 			attestedNativeAuth, err = attestNativeIMAPAuth(ctx, settings.timeout, *settings.nativeAuth, settings.nativeSensitive)
 			if err != nil {
 				unlock()
@@ -275,6 +276,7 @@ func leaseArchiveConnectionWithDial(ctx context.Context, accountID int64, addres
 		started := time.Now()
 		defer func() { settings.pool.observeStage(true, time.Since(started)) }()
 		var err error
+		settings.liveTiming.enter("dial")
 		client, err = dial(ctx, address, host, settings)
 		if err != nil {
 			unlock()
@@ -324,6 +326,7 @@ func leaseArchiveConnectionWithDial(ctx context.Context, accountID int64, addres
 		var err error
 		if settings.nativeAuth != nil {
 			authCreds := attestedNativeAuth
+			settings.liveTiming.enter("greeting")
 			prepared, prepErr := prepareNativeIMAPAuth(ctx, client, settings.timeout, authCreds, settings.nativeSensitive)
 			if prepErr != nil {
 				err = prepErr
@@ -332,6 +335,7 @@ func leaseArchiveConnectionWithDial(ctx context.Context, accountID int64, addres
 				if fastWindow <= 0 {
 					fastWindow = nativeIMAPFastWindow
 				}
+				settings.liveTiming.enter("authenticate")
 				authDone := make(chan error, 1)
 				go func() {
 					authDone <- authenticatePreparedNativeIMAP(client, prepared)
@@ -374,6 +378,7 @@ func leaseArchiveConnectionWithDial(ctx context.Context, accountID int64, addres
 				}
 			}
 		} else {
+			settings.liveTiming.enter("authenticate")
 			err = client.Login(username, password).Wait()
 		}
 		if err != nil {
@@ -382,6 +387,7 @@ func leaseArchiveConnectionWithDial(ctx context.Context, accountID int64, addres
 				return nil, false, nil, ctx.Err()
 			}
 			if settings.nativeAuth != nil && nativeAuthenticationFailed(err) {
+				settings.liveTiming.enter("refresh")
 				next, retry, refreshErr := nextNativeIMAPAuth(ctx, settings)
 				if refreshErr != nil {
 					return nil, false, nil, refreshErr

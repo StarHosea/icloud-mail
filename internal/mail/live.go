@@ -112,7 +112,17 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 	if err != nil {
 		return out, err
 	}
+	timing := &liveTiming{start: time.Now(), ms: make(map[string]int64)}
+	var cause error
+	defer func() {
+		if cause == nil {
+			cause = err
+		}
+		timing.finish(initial.AccountID, id, cause)
+	}()
+	timing.enter("queue")
 	err = l.slot(ctx, initial.AccountID, func() error {
+		timing.enter("lookup")
 		b, e := load()
 		if e != nil {
 			return e
@@ -153,25 +163,34 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 				return ErrLiveUnavailable
 			}
 		}
+		timing.enter("settings")
 		a, s, e := l.fetcher.resolveIMAPSettings(ctx, a, password, l.fetcher.settings())
 		if e != nil {
+			cause = e
 			return ErrLiveUnavailable
 		}
 		host, address, user, e := accountEndpoint(a)
 		if e != nil || !domain.IsDirectICloudIMAPHost(host) {
 			return ErrLiveUnavailable
 		}
-		client, _, release, e := l.acquire(ctx, a.ID, address, host, user, password, s)
+		s.liveTiming = timing
+		timing.enter("acquire")
+		client, reused, release, e := l.acquire(ctx, a.ID, address, host, user, password, s)
+		timing.reused = reused
 		if e != nil {
+			cause = e
 			return ErrLiveUnavailable
 		}
 		write := r.uid != 0 && r.force
 		reuse := false
 		defer func() { release(reuse) }()
+		timing.enter("select")
 		box, e := client.Select("INBOX", &imap.SelectOptions{ReadOnly: !write}).Wait()
 		if e != nil || box == nil || box.UIDValidity == 0 || box.UIDNext == 0 {
+			cause = e
 			return ErrLiveUnavailable
 		}
+		timing.enter("message")
 		s.targetAliasID = id
 		if r.uid != 0 {
 			if r.validity != box.UIDValidity || r.uid >= uint32(box.UIDNext) {
@@ -202,8 +221,10 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 			return e
 		}
 		if !hit || out.Validity != box.UIDValidity || out.Next != uint32(box.UIDNext) {
+			timing.enter("search")
 			out, e = liveList(client, box, k, b.Address, host, aliases, a, s)
 			if e != nil {
+				cause = e
 				return ErrLiveUnavailable
 			}
 			ttl := 15 * time.Second
@@ -212,6 +233,7 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 			}
 			l.cache.put(k, out, ttl)
 		}
+		timing.enter("bodies")
 		if e = l.fetchBodies(client, k, &out, r.limit, s); e != nil {
 			l.cache.invalidate(a.ID)
 			return e
@@ -261,6 +283,7 @@ func liveList(c *imapclient.Client, box *imap.SelectData, k liveKey, address, ho
 		return out, nil
 	}
 	out.Capped = len(uids) > capRows
+	s.liveTiming.enter("headers")
 	candidates, err := fetchArchiveCandidateHeaders(c, uids[max(0, len(uids)-capRows):], aliases, a, s)
 	if err != nil {
 		return out, err

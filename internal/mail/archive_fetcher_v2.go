@@ -403,10 +403,12 @@ func dialArchiveTLS(ctx context.Context, address, serverName string, settings fe
 			settings.pool.metrics.FreshDials++
 			settings.pool.mu.Unlock()
 		}
+		settings.liveTiming.enter("connect")
 		connection, err := settings.dialContext(ctx, address)
 		if err != nil {
 			return nil, err
 		}
+		settings.liveTiming.enter("tls")
 		handshakeContext, cancel := context.WithTimeout(ctx, timeout)
 		var secured net.Conn
 		if netproxy.IsAppleIMAPHost(serverName) && netproxy.EffectiveAppleTLSProfile() != netproxy.AppleTLSProfileStdlib {
