@@ -907,14 +907,24 @@ func (c *Cipher) signingKeyID() string {
 	if !c.ready() {
 		return ""
 	}
+	// Once legacy derived tokens are rejected, never issue another unkeyed
+	// token. This must take precedence over the compatibility write setting:
+	// an installation can retain legacy ciphertext writes while its persisted
+	// key-rotation policy has already moved public links to keyed tokens.
+	if c.RejectUnkeyedTokens() {
+		if c.activeID != "" {
+			return c.activeID
+		}
+		if c.hasPrimary {
+			return PrimaryKeyID
+		}
+		return ""
+	}
 	if c.shouldWriteLegacyCompat() && c.hasPrimary {
 		return ""
 	}
 	if c.activeID != "" {
 		return c.activeID
-	}
-	if c.RejectUnkeyedTokens() {
-		return PrimaryKeyID
 	}
 	return ""
 }
