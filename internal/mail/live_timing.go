@@ -15,6 +15,8 @@ import (
 type liveTiming struct {
 	start, since time.Time
 	stage        string
+	region       string
+	dials        int
 	ms           map[string]int64
 	reused       bool
 }
@@ -62,5 +64,5 @@ func (t *liveTiming) finish(accountID, aliasID int64, err error) {
 	t.enter("")
 	slog.Warn("实时收件阶段耗时", "account_id", accountID, "alias_id", aliasID,
 		"duration_ms", time.Since(t.start).Milliseconds(), "last_stage", last,
-		"stage_ms", t.ms, "reused", t.reused, "result", liveErrorKind(err))
+		"region", t.region, "dials", t.dials, "stage_ms", t.ms, "reused", t.reused, "result", liveErrorKind(err))
 }

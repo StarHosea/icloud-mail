@@ -10,7 +10,10 @@ import (
 
 // LiveWatchStore restricts IDLE to direct mailboxes with enabled recipients.
 // Keep room in the shared connection pool for on-demand reads and management.
-type LiveWatchStore struct{ *Store }
+type LiveWatchStore struct {
+	*Store
+	OTPMaxAge time.Duration
+}
 
 func (s LiveWatchStore) ListEnabledAccounts(ctx context.Context) ([]domain.Account, error) {
 	rows, err := s.queryContext(ctx, "SELECT "+accountLightColumns+" FROM accounts a"+accountExtraJoins+`
@@ -42,7 +45,7 @@ func (s LiveWatchStore) ListEnabledAccounts(ctx context.Context) ([]domain.Accou
 // RefreshLiveInbox uses the same recipient verification and read-only PEEK
 // path as a foreground read. A notification never triggers one IMAP search
 // per configured alias. Other recipients are loaded on their next request.
-func (s *Store) RefreshLiveInbox(ctx context.Context, accountID int64) error {
+func (s LiveWatchStore) RefreshLiveInbox(ctx context.Context, accountID int64) error {
 	var id int64
 	err := s.queryRowContext(ctx, `SELECT id FROM aliases
 		WHERE account_id = $1 AND enabled AND COALESCE(last_sync_error,'') <> 'APPLE_ALIAS_CONFIRMATION_PENDING'
@@ -52,7 +55,16 @@ func (s *Store) RefreshLiveInbox(ctx context.Context, accountID int64) error {
 		return err
 	}
 	if err == nil {
-		if _, err := s.Live.Read(ctx, id, 5, false); err != nil {
+		// This is speculative work on an already connected mailbox. A stalled
+		// FETCH must not consume the entire foreground read budget.
+		prefetch, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		var after *time.Time
+		if s.OTPMaxAge > 0 {
+			cutoff := s.now().Add(-s.OTPMaxAge).Add(-time.Nanosecond)
+			after = &cutoff
+		}
+		if _, err := s.Live.ReadAfter(prefetch, id, 5, after); err != nil {
 			return err
 		}
 	}

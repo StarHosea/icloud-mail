@@ -227,8 +227,9 @@ func run() error {
 	}
 	var mailboxEvents *syncer.MailboxEvents
 	if liveWatch != nil {
-		mailboxEvents = syncer.NewMailboxEvents(store.LiveWatchStore{Store: db}, cipher,
-			manager.WrapMailboxWatch(liveWatch.WatchMailbox), db.RefreshLiveInbox, logger)
+		watchStore := store.LiveWatchStore{Store: db, OTPMaxAge: cfg.OTPMaxAge}
+		mailboxEvents = syncer.NewMailboxEvents(watchStore, cipher,
+			manager.WrapMailboxWatch(liveWatch.WatchMailbox), watchStore.RefreshLiveInbox, logger)
 		mailboxEvents.UseLiveNotifications()
 	} else {
 		mailboxEvents = syncer.NewMailboxEvents(db, cipher, watchMailbox, syncNotification, logger)

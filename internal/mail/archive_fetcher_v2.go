@@ -403,6 +403,10 @@ func dialArchiveTLS(ctx context.Context, address, serverName string, settings fe
 			settings.pool.metrics.FreshDials++
 			settings.pool.mu.Unlock()
 		}
+		if t := settings.liveTiming; t != nil {
+			t.dials++
+			t.region = nativeIMAPHostRegion(serverName)
+		}
 		settings.liveTiming.enter("connect")
 		connection, err := settings.dialContext(ctx, address)
 		if err != nil {
@@ -458,9 +462,11 @@ func dialArchiveIMAP(ctx context.Context, address, serverName string, settings f
 func (session *activeConnection) mailboxNotifications() *imapclientv2.UnilateralDataHandler {
 	notify := func() {
 		session.mu.Lock()
-		idling := session.listening
+		// go-imap routes SELECT's own EXISTS to the SelectCommand. Unsolicited
+		// changes during DONE, SEARCH and FETCH must also wake the watcher.
+		watching := session.listening || session.watching && session.liveWatch
 		session.mu.Unlock()
-		if idling {
+		if watching {
 			select {
 			case session.events <- struct{}{}:
 			default:

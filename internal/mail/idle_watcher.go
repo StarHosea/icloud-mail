@@ -53,8 +53,17 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 	if err != nil {
 		return err
 	}
+	liveWatch, _ := ctx.Value(liveWatchKey{}).(bool)
+	if liveWatch {
+		settings.liveTiming = &liveTiming{start: time.Now(), ms: make(map[string]int64)}
+		settings.liveTiming.enter("acquire")
+	}
 	settings.forIdleWatch = true
 	lease, err := acquireArchiveLease(ctx, account.ID, address, host, username, password, settings)
+	if liveWatch {
+		settings.liveTiming.reused = err == nil && lease.reused
+		settings.liveTiming.finish(account.ID, 0, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -100,6 +109,7 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 	setupCancel()
 	session.mu.Lock()
 	session.watching = true
+	session.liveWatch = liveWatch
 	session.mu.Unlock()
 	defer session.detachWatcher(settings.timeout)
 	release(true)
@@ -109,7 +119,6 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 	default:
 	}
 	guardAccountID := resolveGuardAccountID(ctx, account.ID, settings)
-	liveWatch, _ := ctx.Value(liveWatchKey{}).(bool)
 	var renew <-chan time.Time
 	lastRefresh := time.Now()
 	if isActiveMailboxWatch(ctx) {

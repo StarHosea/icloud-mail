@@ -6,12 +6,14 @@ import (
 	"icloud-api/internal/domain"
 	"icloud-api/internal/mail"
 	"strings"
+	"time"
 )
 
 type LiveReader interface {
 	Headers(context.Context, int64) (domain.LiveMailbox, error)
 	Recent(context.Context, int64) (domain.LiveMailbox, error)
 	Read(context.Context, int64, int, bool) (domain.LiveMailbox, error)
+	ReadAfter(context.Context, int64, int, *time.Time) (domain.LiveMailbox, error)
 	Raw(context.Context, int64, uint32, uint32, string) ([]byte, error)
 	Trash(context.Context, int64, uint32, uint32, string) error
 }
@@ -45,7 +47,7 @@ func (s *Store) liveOTPs(ctx context.Context, id int64, root string, f OTPQueryF
 	tag := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(f.Tag, "+")))
 	var result []domain.OTPRecord
 	for start := 0; start < 100; {
-		box, err := s.Live.Read(ctx, id, min(100, start+5), false)
+		box, err := s.Live.ReadAfter(ctx, id, min(100, start+5), f.After)
 		if err != nil {
 			return nil, err
 		}

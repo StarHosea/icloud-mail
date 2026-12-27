@@ -463,6 +463,10 @@ func (m *MailboxEvents) runSource(ctx context.Context, source mailboxEventSource
 		}
 		watchCtx := withNativeRoute(ctx, m.repo, m.cipher, watchAccount, source.receiver)
 		watchErr := m.watch(watchCtx, watchAccount, password, notifyConnected)
+		recovered := m.liveOnly && state.connected.Load() && time.Since(started) >= time.Minute
+		if recovered {
+			retry = m.retryMinimum
+		}
 		state.connected.Store(false)
 		password = ""
 		if ctx.Err() != nil {
@@ -511,7 +515,7 @@ func (m *MailboxEvents) runSource(ctx context.Context, source mailboxEventSource
 		if !waitForInterval(ctx, retry) {
 			return
 		}
-		if time.Since(started) > 10*time.Minute {
+		if recovered || time.Since(started) > 10*time.Minute {
 			retry = m.retryMinimum
 		} else {
 			retry = min(retry*2, m.retryMaximum)

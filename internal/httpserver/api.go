@@ -64,6 +64,9 @@ func (s *Server) otpHistory(c *gin.Context) {
 		return
 	}
 
+	if s.store.LiveEnabled() {
+		c.Request = c.Request.WithContext(mail.WithLiveOTP(c.Request.Context()))
+	}
 	waitCtx := c.Request.Context()
 	if reqCtx.WaitDuration > 0 {
 		var cancel context.CancelFunc
@@ -165,6 +168,17 @@ func (s *Server) writeOTPHistoryIfReady(c *gin.Context, reqCtx otpRequestContext
 	if latest && s.store.LiveEnabled() {
 		// Stop paging through older IMAP bodies after the first matching code.
 		reqCtx.Filter.Limit = 1
+		if s.cfg.OTPMaxAge > 0 {
+			now := time.Now()
+			if s.now != nil {
+				now = s.now()
+			}
+			// After is exclusive. Keep the exact max-age boundary eligible.
+			cutoff := now.Add(-s.cfg.OTPMaxAge).Add(-time.Nanosecond)
+			if reqCtx.Filter.After == nil || cutoff.After(*reqCtx.Filter.After) {
+				reqCtx.Filter.After = &cutoff
+			}
+		}
 	}
 	records, err := s.store.ListAliasOTPsFiltered(c.Request.Context(), current.Alias.ID, current.Alias.Address, reqCtx.Filter)
 	if err != nil {

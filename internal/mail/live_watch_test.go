@@ -78,7 +78,7 @@ func TestLiveIdleReusesConnectionAndInvalidatesLists(t *testing.T) {
 				fmt.Fprint(right, "+ idling\r\n")
 			case strings.HasPrefix(cmd, "EXAMINE "):
 				selects++
-				if selects == 3 {
+				if selects == 3 || selects == 4 {
 					fmt.Fprintf(right, "* 1 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\n* OK [UIDNEXT 2] ok\r\n%s OK selected\r\n", tag)
 					continue
 				}
@@ -86,6 +86,9 @@ func TestLiveIdleReusesConnectionAndInvalidatesLists(t *testing.T) {
 			case strings.HasPrefix(cmd, "UID SEARCH "):
 				fmt.Fprintf(right, "* SEARCH 1\r\n%s OK searched\r\n", tag)
 			case strings.HasPrefix(cmd, "UID FETCH 1 ") && strings.Contains(cmd, "HEADER.FIELDS"):
+				if selects != 3 {
+					t.Error("downloaded unchanged headers")
+				}
 				fmt.Fprintf(right, "* 1 FETCH (UID 1 RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n%s OK headers\r\n", len(raw), len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH 1 ") && strings.Contains(cmd, "BODY.PEEK[]"):
 				fmt.Fprintf(right, "* 1 FETCH (UID 1 BODY[] {%d}\r\n%s)\r\n%s OK body\r\n", len(raw), raw, tag)
@@ -127,15 +130,22 @@ func TestLiveIdleReusesConnectionAndInvalidatesLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitEvent()
-	box, err := l.Read(ctx, 1, 5, false)
+	box, err := l.ReadAfter(ctx, 1, 5, nil)
 	if err != nil || len(box.Messages) != 1 || ExtractOTP("", box.Messages[0].TextBody, "") != "123456" || f.ConnectionMetrics().ReuseHits != hits+1 {
 		t.Fatal("notification failed to refresh", err)
+	}
+	l.cache.changeWatch(repo.a.ID, true)
+	if err := l.Warm(WithLiveOTP(ctx), 1); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := l.ReadAfter(ctx, 1, 5, nil); err != nil || len(again.Messages) != 1 || again.Messages[0].TextBody != box.Messages[0].TextBody || f.ConnectionMetrics().ReuseHits != hits+2 {
+		t.Fatal("unchanged UID search should reuse headers and bodies", err)
 	}
 	if _, err := fmt.Fprint(right, "* 1 EXPUNGE\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	awaitEvent()
-	if box, err := l.Read(ctx, 1, 5, false); err != nil || len(box.Messages) != 0 {
+	if box, err := l.ReadAfter(ctx, 1, 5, nil); err != nil || len(box.Messages) != 0 {
 		t.Fatal("removed message remained visible", err)
 	}
 	cancel()
@@ -171,5 +181,64 @@ func TestLiveCachedReadBypassesBusyIMAPSlot(t *testing.T) {
 	l.cache.changeWatch(7, false)
 	if _, err := l.Read(ctx, 8, 5, false); err == nil || queued != 2 {
 		t.Fatal("disconnect must invalidate watched cache")
+	}
+}
+
+func TestLiveAfterSkipsExpiredBodiesWithoutChangingHistory(t *testing.T) {
+	repo := &liveFixture{
+		a: domain.Account{ID: 7, Enabled: true, Email: "owner@icloud.com"},
+		b: domain.Alias{ID: 8, AccountID: 7, Enabled: true, Address: "alias@icloud.com"},
+	}
+	ctx := t.Context()
+	l := NewLive(ctx, repo, nil, nil, func(context.Context, int64, func() error) error {
+		t.Fatal("unnecessary network access")
+		return nil
+	}, 1<<20)
+	cutoff := time.Now()
+	k := liveScope(repo.a, repo.b)
+	l.cache.changeWatch(7, true)
+	var messages []domain.LiveMessage
+	// Restored mail can have a higher UID than a newly delivered message.
+	for i, at := range []time.Time{cutoff, cutoff.Add(time.Second), cutoff.Add(-time.Minute)} {
+		messages = append(messages, domain.LiveMessage{LatestMessage: domain.LatestMessage{UID: uint32(3 - i), InternalDate: at}})
+	}
+	otp := liveRequest{otp: true}
+	l.cache.put(l.cache.listKey(otp.listScope(k)), domain.LiveMailbox{Validity: 1, Next: 4, Messages: messages}, watchedListTTL)
+	k.validity, k.uid = 1, 2
+	body := messages[1].LatestMessage
+	body.TextBody = "Code 123456"
+	l.cache.put(k, body, time.Minute)
+	for _, watched := range []bool{true, false} {
+		if !watched {
+			l.cache.changeWatch(7, false)
+			l.slot = func(_ context.Context, _ int64, fn func() error) error { return fn() }
+			l.cache.put(otp.listScope(liveScope(repo.a, repo.b)), domain.LiveMailbox{Validity: 1, Next: 4, Messages: messages}, time.Second)
+		}
+		box, err := l.ReadAfter(ctx, 8, 5, &cutoff)
+		if err != nil || len(box.Messages) != 1 || box.Messages[0].TextBody != body.TextBody {
+			t.Fatal("age filter failed", err)
+		}
+		history, err := l.ReadAfter(ctx, 8, 0, nil)
+		if err != nil || len(history.Messages) != 3 {
+			t.Fatal("lost history", err)
+		}
+	}
+}
+
+func TestLiveNotificationDuringFetch(t *testing.T) {
+	session := &activeConnection{events: make(chan struct{}, 1), watching: true, liveWatch: true}
+	handler := session.mailboxNotifications()
+	handler.Expunge(2)
+	select {
+	case <-session.events:
+	default:
+		t.Fatal("lost notification outside IDLE")
+	}
+	session.watching = false
+	handler.Expunge(2)
+	select {
+	case <-session.events:
+		t.Fatal("notification after detach")
+	default:
 	}
 }

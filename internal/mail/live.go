@@ -45,7 +45,20 @@ func NewLive(ctx context.Context, r LiveRepository, f *Fetcher, decrypt func(int
 func (l *Live) Invalidate(ctx context.Context, id int64) error {
 	return l.slot(ctx, id, func() error { l.cache.invalidate(id); return nil })
 }
+
+type liveOTPKey struct{}
+
+// WithLiveOTP selects the same header view for demand sync and code lookup.
+// Other consumers require mutable IMAP flags and use their own list.
+func WithLiveOTP(ctx context.Context) context.Context {
+	return context.WithValue(ctx, liveOTPKey{}, true)
+}
+
 func (l *Live) Warm(ctx context.Context, id int64) error {
+	if otp, _ := ctx.Value(liveOTPKey{}).(bool); otp {
+		_, err := l.ReadAfter(ctx, id, 0, nil)
+		return err
+	}
 	_, err := l.Read(ctx, id, 0, false)
 	return err
 }
@@ -53,6 +66,8 @@ func (l *Live) Warm(ctx context.Context, id int64) error {
 type liveRequest struct {
 	account       int64
 	limit         int
+	after         *time.Time
+	otp           bool
 	force         bool
 	validity, uid uint32
 	token         string
@@ -74,6 +89,30 @@ func (l *Live) Recent(ctx context.Context, account int64) (domain.LiveMailbox, e
 func (l *Live) Read(ctx context.Context, id int64, limit int, force bool) (domain.LiveMailbox, error) {
 	return l.run(ctx, id, &liveRequest{limit: limit, force: force})
 }
+
+// ReadAfter limits body downloads to eligible messages. The shared header
+// cache stays complete for history, other filters and raw message access.
+func (l *Live) ReadAfter(ctx context.Context, id int64, limit int, after *time.Time) (domain.LiveMailbox, error) {
+	return l.run(ctx, id, &liveRequest{limit: limit, after: after, otp: true})
+}
+
+func (r *liveRequest) listScope(k liveKey) liveKey {
+	if r.otp {
+		// Alias IDs are positive. Separate OTP lists from the mutable flag
+		// view without changing body keys or mailbox tokens.
+		k.alias = -k.alias
+	}
+	return k
+}
+
+func (r *liveRequest) filter(box *domain.LiveMailbox) {
+	if r.after != nil {
+		box.Messages = slices.DeleteFunc(box.Messages, func(m domain.LiveMessage) bool {
+			return !m.InternalDate.After(*r.after)
+		})
+	}
+}
+
 func (l *Live) Raw(ctx context.Context, id int64, validity, uid uint32, token string) ([]byte, error) {
 	if uid == 0 || validity == 0 || token == "" {
 		return nil, ErrLiveChanged
@@ -122,11 +161,14 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 		}
 		if a.ID == initial.AccountID && liveDirect(a) {
 			k := liveScope(a, initial)
-			list := l.cache.listKey(k)
+			list := l.cache.listKey(r.listScope(k))
 			var cached domain.LiveMailbox
-			if list.uid != 0 && l.cache.get(list, &cached) && l.cachedBodies(k, &cached, r.limit) &&
-				l.cache.currentList(list) && ctx.Err() == nil {
-				return cached, nil
+			if list.uid != 0 && l.cache.get(list, &cached) {
+				r.filter(&cached)
+				if l.cachedBodies(k, &cached, r.limit) &&
+					l.cache.currentList(list) && ctx.Err() == nil {
+					return cached, nil
+				}
 			}
 		}
 	}
@@ -162,8 +204,9 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 		if r.force && r.uid == 0 {
 			l.cache.invalidate(a.ID)
 		}
-		listKey := l.cache.listKey(k)
+		listKey := l.cache.listKey(r.listScope(k))
 		hit := r.uid == 0 && l.cache.get(listKey, &out)
+		r.filter(&out)
 		if hit && l.cachedBodies(k, &out, r.limit) {
 			return nil
 		}
@@ -241,7 +284,7 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 		}
 		if !hit || out.Validity != box.UIDValidity || out.Next != uint32(box.UIDNext) {
 			timing.enter("search")
-			out, e = liveList(client, box, k, b.Address, host, aliases, a, s)
+			out, e = l.liveList(client, box, k, b.Address, host, aliases, a, s, r.otp)
 			if e != nil {
 				cause = e
 				return ErrLiveUnavailable
@@ -254,6 +297,7 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 				ttl = watchedListTTL
 			}
 			l.cache.put(listKey, out, ttl)
+			r.filter(&out)
 		}
 		timing.enter("bodies")
 		if e = l.fetchBodies(client, k, &out, r.limit, s); e != nil {
@@ -279,7 +323,7 @@ func (l *Live) cachedBodies(k liveKey, out *domain.LiveMailbox, limit int) bool 
 	}
 	return true
 }
-func liveList(c *imapclient.Client, box *imap.SelectData, k liveKey, address, host string, aliases map[string][]int64, a domain.Account, s fetchSettings) (domain.LiveMailbox, error) {
+func (l *Live) liveList(c *imapclient.Client, box *imap.SelectData, k liveKey, address, host string, aliases map[string][]int64, a domain.Account, s fetchSettings, otp bool) (domain.LiveMailbox, error) {
 	out := domain.LiveMailbox{Validity: box.UIDValidity, Next: uint32(box.UIDNext)}
 	if box.NumMessages == 0 || box.UIDNext <= 1 {
 		return out, nil
@@ -305,18 +349,48 @@ func liveList(c *imapclient.Client, box *imap.SelectData, k liveKey, address, ho
 		return out, nil
 	}
 	out.Capped = len(uids) > capRows
-	s.liveTiming.enter("headers")
-	candidates, err := fetchArchiveCandidateHeaders(c, uids[max(0, len(uids)-capRows):], aliases, a, s)
-	if err != nil {
-		return out, err
+	uids = uids[max(0, len(uids)-capRows):]
+	// Only the fresh SEARCH decides membership. A nonzero UIDVALIDITY and
+	// zero UID identify immutable headers, never a body or a result list.
+	index := k
+	index.validity = out.Validity
+	var previous map[uint32]domain.LiveMessage
+	if otp {
+		index.revision = sha256.Sum256([]byte(fmt.Sprintf("%x/%v/%t", k.revision, aliases, s.allowWeakRecipientHeaders)))
+		l.cache.get(index, &previous)
 	}
-	for _, item := range slices.Backward(candidates) {
+	headers := make(map[uint32]domain.LiveMessage, len(uids))
+	var missing []uint32
+	for _, uid := range uids {
+		if m, ok := previous[uid]; ok {
+			headers[uid] = m
+		} else {
+			missing = append(missing, uid)
+		}
+	}
+	var candidates []archiveCandidate
+	if len(missing) > 0 {
+		s.liveTiming.enter("headers")
+		candidates, err = fetchArchiveCandidateHeaders(c, missing, aliases, a, s)
+		if err != nil {
+			return out, err
+		}
+	}
+	for _, item := range candidates {
 		if len(item.aliasIDs) == 0 {
 			continue
 		}
 		p := item.parsed
 		m := domain.LatestMessage{AliasID: item.aliasIDs[0], UIDValidity: out.Validity, UID: item.uid, MessageID: p.messageID, InternalDate: item.internalDate, HeaderDate: p.headerDate, From: p.from, To: p.to, CC: p.cc, Subject: p.subject, SyncedAt: time.Now().UTC()}
-		out.Messages = append(out.Messages, domain.LiveMessage{LatestMessage: m, Size: item.rawSize, Seen: item.upstreamSeen, Oversized: messageExceedsArchiveLimit(item.rawSize, s.maxMessageBytes), Token: liveToken(k, out.Validity, item.uid)})
+		headers[item.uid] = domain.LiveMessage{LatestMessage: m, Size: item.rawSize, Seen: item.upstreamSeen, Oversized: messageExceedsArchiveLimit(item.rawSize, s.maxMessageBytes), Token: liveToken(k, out.Validity, item.uid)}
+	}
+	if otp {
+		l.cache.put(index, headers, 5*time.Minute)
+	}
+	for _, uid := range slices.Backward(uids) {
+		if m, ok := headers[uid]; ok {
+			out.Messages = append(out.Messages, m)
+		}
 	}
 	return out, nil
 }

@@ -85,6 +85,7 @@ type activeConnection struct {
 	idleTimeout time.Duration
 	events      chan struct{}
 	watching    bool
+	liveWatch   bool
 	listening   bool
 	lastUsed    time.Time
 }

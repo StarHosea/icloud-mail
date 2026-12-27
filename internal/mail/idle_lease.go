@@ -37,7 +37,7 @@ func (s *activeConnection) renewIdle(ctx context.Context, guardAccountID int64, 
 
 func (s *activeConnection) detachWatcher(timeout time.Duration) {
 	s.mu.Lock()
-	s.watching, s.listening = false, false
+	s.watching, s.listening, s.liveWatch = false, false, false
 	s.mu.Unlock()
 	select {
 	case s.slot <- struct{}{}:
