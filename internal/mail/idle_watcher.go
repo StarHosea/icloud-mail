@@ -116,7 +116,8 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 		renew = tick.C
 	}
 	var guardCheck <-chan time.Time
-	if !isActiveMailboxWatch(ctx) && settings.egressGuard != nil && idleGuardCheckInterval > 0 {
+	liveWatch, _ := ctx.Value(liveWatchKey{}).(bool)
+	if (liveWatch || !isActiveMailboxWatch(ctx)) && settings.egressGuard != nil && idleGuardCheckInterval > 0 {
 		tick := time.NewTicker(idleGuardCheckInterval)
 		defer tick.Stop()
 		guardCheck = tick.C
@@ -184,6 +185,9 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 			}
 			if preempted {
 				scheduleResume()
+			} else if liveWatch && notify != nil {
+				// Catch up even if the server omitted an EXISTS while IDLE was paused.
+				notify()
 			}
 		}
 	}

@@ -144,7 +144,8 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 		if r.force && r.uid == 0 {
 			l.cache.invalidate(a.ID)
 		}
-		hit := r.uid == 0 && l.cache.get(k, &out)
+		listKey := l.cache.listKey(k)
+		hit := r.uid == 0 && l.cache.get(listKey, &out)
 		if hit && l.cachedBodies(k, &out, r.limit) {
 			return nil
 		}
@@ -231,7 +232,10 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 			if len(out.Messages) == 0 {
 				ttl = 5 * time.Second
 			}
-			l.cache.put(k, out, ttl)
+			if listKey.uid != 0 && id != 0 {
+				ttl = watchedListTTL
+			}
+			l.cache.put(listKey, out, ttl)
 		}
 		timing.enter("bodies")
 		if e = l.fetchBodies(client, k, &out, r.limit, s); e != nil {

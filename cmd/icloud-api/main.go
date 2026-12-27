@@ -196,11 +196,14 @@ func run() error {
 	manager.DecryptAccountPassword = cipher.DecryptAccountPassword
 	manager.DecryptReceiverPassword = cipher.DecryptReceiverPassword
 	manager.SetSyncTimeout(cfg.SyncTimeout)
+	var liveWatch *mailfetch.Live
 	if cfg.MailStorage == "memory" {
 		size := cfg.MailCacheMiB
 		cfg.MailOnDemandOnly = true
-		cfg.IMAPIdleEnabled = false
 		live := mailfetch.NewLive(workerContext, db, fetcher, cipher.DecryptAccountPassword, manager.WithAccountIMAPSlot, size<<20)
+		if cfg.IMAPIdleEnabled {
+			liveWatch = live
+		}
 		db.Live = live
 		manager.Live = live
 		logger.Info("iCloud 直连收件，邮件仅缓存在内存中", "cache_mib", size)
@@ -212,7 +215,7 @@ func run() error {
 	manager.SetMinimumFetchInterval(2 * time.Second)
 	manager.SetOnDemandOnly(cfg.MailOnDemandOnly)
 	watchMailbox := manager.WrapMailboxWatch(fetcher.WatchMailbox)
-	mailboxEvents := syncer.NewMailboxEvents(db, cipher, watchMailbox, func(ctx context.Context, accountID int64) error {
+	syncNotification := func(ctx context.Context, accountID int64) error {
 		for batch := 0; batch < 128; batch++ {
 			err := manager.SyncAccountFromNotification(ctx, accountID)
 			if !errors.Is(err, syncer.ErrSyncPending) {
@@ -221,7 +224,15 @@ func run() error {
 		}
 		logger.Warn("通知同步达到续批上限，等待后续周期", "account_id", accountID, "operation", "continue_batch_limit")
 		return syncer.ErrSyncDeferred
-	}, logger)
+	}
+	var mailboxEvents *syncer.MailboxEvents
+	if liveWatch != nil {
+		mailboxEvents = syncer.NewMailboxEvents(store.LiveWatchStore{Store: db}, cipher,
+			manager.WrapMailboxWatch(liveWatch.WatchMailbox), db.RefreshLiveInbox, logger)
+		mailboxEvents.UseLiveNotifications()
+	} else {
+		mailboxEvents = syncer.NewMailboxEvents(db, cipher, watchMailbox, syncNotification, logger)
+	}
 	mailboxEvents.DecryptAccountPassword = cipher.DecryptAccountPassword
 	mailboxEvents.DecryptReceiverPassword = cipher.DecryptReceiverPassword
 	mailboxEvents.SetNativeMailFallback(manager.NativeMailFallback)
@@ -355,7 +366,7 @@ func run() error {
 	var activeReceiver *syncer.ActiveReceiver
 	publicIMAPService.SetMailboxChanges(db.MailboxChanges)
 	web.SetMailboxChanges(db.MailboxChanges)
-	if cfg.MailOnDemandOnly && cfg.IMAPIdleEnabled {
+	if cfg.MailOnDemandOnly && cfg.IMAPIdleEnabled && db.Live == nil {
 		activeReceiver = syncer.NewActiveReceiver(workerContext, manager, watchMailbox)
 		defer activeReceiver.Close()
 		manager.SetAccountEvictionHook(activeReceiver.CancelAccount)
@@ -368,7 +379,7 @@ func run() error {
 	}
 	if cfg.MailOnDemandOnly {
 		logger.Info("邮件收取使用按需模式", "operation", "mail_demand_mode", "periodic_fetch", false,
-			"active_account_receiver", activeReceiver != nil)
+			"active_account_receiver", activeReceiver != nil, "live_idle", liveWatch != nil)
 	}
 	web.SetHMESyncService(hmeService)
 	familyService := applefamily.New(db, cipher, cfg,
@@ -525,7 +536,7 @@ func run() error {
 			hmeService.RunAutomaticLogin(workerContext, logger)
 		}()
 	}
-	if cfg.IMAPIdleEnabled && !cfg.MailOnDemandOnly {
+	if liveWatch != nil || cfg.IMAPIdleEnabled && !cfg.MailOnDemandOnly {
 		background.Add(1)
 		go func() {
 			defer background.Done()

@@ -449,20 +449,32 @@ func dialArchiveIMAP(ctx context.Context, address, serverName string, settings f
 		session.mu.Lock()
 		session.conn = wrapped
 		session.mu.Unlock()
-		options.UnilateralDataHandler = &imapclientv2.UnilateralDataHandler{Mailbox: func(data *imapclientv2.UnilateralDataMailbox) {
-			session.mu.Lock()
-			idling := session.listening
-			session.mu.Unlock()
-			if idling && data != nil && data.NumMessages != nil {
-				select {
-				case session.events <- struct{}{}:
-				default:
-				}
-			}
-		}}
+		options.UnilateralDataHandler = session.mailboxNotifications()
 		return imapclientv2.New(wrapped, options), nil
 	}
 	return imapclientv2.New(tlsConnection, options), nil
+}
+
+func (session *activeConnection) mailboxNotifications() *imapclientv2.UnilateralDataHandler {
+	notify := func() {
+		session.mu.Lock()
+		idling := session.listening
+		session.mu.Unlock()
+		if idling {
+			select {
+			case session.events <- struct{}{}:
+			default:
+			}
+		}
+	}
+	return &imapclientv2.UnilateralDataHandler{
+		Mailbox: func(data *imapclientv2.UnilateralDataMailbox) {
+			if data != nil && data.NumMessages != nil {
+				notify()
+			}
+		},
+		Expunge: func(uint32) { notify() },
+	}
 }
 
 // discoverArchiveUIDs examines a bounded oldest sequence window after the

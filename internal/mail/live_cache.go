@@ -26,6 +26,8 @@ type liveCache struct {
 	entries     map[liveKey]*list.Element
 	order       list.List
 	used, limit int
+	watches     map[int64]uint32
+	generation  uint32
 }
 
 func (c *liveCache) remove(e *list.Element) {

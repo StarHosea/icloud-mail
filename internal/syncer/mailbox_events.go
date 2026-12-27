@@ -55,10 +55,19 @@ type MailboxEvents struct {
 	retryMinimum            time.Duration
 	retryMaximum            time.Duration
 	eventCooldown           time.Duration
+	liveOnly                bool
 	statesMu                sync.RWMutex
 	states                  map[int64]*mailboxWatchState
 	nativeFallback          func(context.Context, domain.Account) bool
 	evictConnection         func(int64)
+}
+
+// UseLiveNotifications coalesces bursts without the archive polling delay.
+// An unattached watcher must not start a second, unsupervised IMAP login.
+func (m *MailboxEvents) UseLiveNotifications() {
+	m.liveOnly = true
+	m.eventCooldown = 300 * time.Millisecond
+	m.retryMinimum = 15 * time.Second
 }
 
 func (m *MailboxEvents) SetNativeMailFallback(fallback func(context.Context, domain.Account) bool) {
@@ -379,9 +388,12 @@ func (m *MailboxEvents) runSource(ctx context.Context, source mailboxEventSource
 					cancel()
 					return
 				}
+				if m.liveOnly && !state.connected.Load() {
+					break
+				}
 				err := m.syncAccount(ctx, account.ID)
 				state.synced.Store(err == nil)
-				if err == nil || ctx.Err() != nil {
+				if err == nil || ctx.Err() != nil || m.liveOnly {
 					break
 				}
 				if errors.Is(err, ErrSyncDeferred) {
@@ -465,6 +477,9 @@ func (m *MailboxEvents) runSource(ctx context.Context, source mailboxEventSource
 		}
 		if watchErr != nil && domain.IsIMAPAuthenticationFailure(watchErr.Error()) {
 			// Persist the failure through the manager's normal account error path once.
+			if m.liveOnly {
+				return
+			}
 			syncErr := m.syncAccount(ctx, account.ID)
 			if errors.Is(syncErr, ErrAccountQuarantined) || isolated() {
 				state.isolatedExit.Store(true)
@@ -489,8 +504,10 @@ func (m *MailboxEvents) runSource(ctx context.Context, source mailboxEventSource
 		}
 		// An unsupported/disconnected watcher must still have a bounded fallback.
 		// The normal manager's long interval is not sufficient during an outage.
-		notify()
-		m.logger.Warn("IMAP 通知连接已断开或暂不可用，低频同步后重连", "account_id", account.ID, "retry_after_seconds", int(retry.Seconds()))
+		if !m.liveOnly {
+			notify()
+		}
+		m.logger.Warn("IMAP 通知连接已断开或暂不可用，稍后重连", "account_id", account.ID, "retry_after_seconds", int(retry.Seconds()))
 		if !waitForInterval(ctx, retry) {
 			return
 		}

@@ -161,6 +161,11 @@ func (s *Server) writeOTPHistoryIfReady(c *gin.Context, reqCtx otpRequestContext
 		return true
 	}
 
+	latest := s.cfg.OTPReturnLatestOnly || reqCtx.ReturnLatest
+	if latest && s.store.LiveEnabled() {
+		// Stop paging through older IMAP bodies after the first matching code.
+		reqCtx.Filter.Limit = 1
+	}
 	records, err := s.store.ListAliasOTPsFiltered(c.Request.Context(), current.Alias.ID, current.Alias.Address, reqCtx.Filter)
 	if err != nil {
 		if errors.Is(err, mail.ErrLiveUnavailable) || errors.Is(err, mail.ErrLiveChanged) {
@@ -177,7 +182,6 @@ func (s *Server) writeOTPHistoryIfReady(c *gin.Context, reqCtx otpRequestContext
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	latest := s.cfg.OTPReturnLatestOnly || reqCtx.ReturnLatest
 	records = selectOTPRecords(records, latest, now, s.cfg.OTPMaxAge)
 	if !s.writeOTPResult(c, records, latest, final) {
 		return false
