@@ -1092,19 +1092,42 @@ func (s *Service) ClearAuth(ctx context.Context, accountID int64) error {
 }
 
 func (s *Service) SyncAliases(ctx context.Context, accountID int64) (SyncResult, error) {
-	result, err := s.syncAliasesOnce(ctx, accountID)
-	fallbackTriggered := errors.Is(err, errNativeHMEFallback)
-	if fallbackTriggered {
-		result, err = s.syncAliasesOnce(ctx, accountID)
+	result, err := s.syncAliasesOnce(ctx, accountID, "")
+	if errors.Is(err, errNativeHMEFallback) {
+		result, err = s.syncAliasesOnce(ctx, accountID, "")
 	}
-	if err != nil {
-		err = s.coalesceNativeHMEOmittedError(ctx, accountID, fallbackTriggered, err)
+	if err == nil || ctx.Err() != nil || apple.IsRateLimited(err) || errors.Is(err, apple.ErrTermsRequired) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return result, err
 	}
-	return result, err
+	// Only wait for configured login after releasing the operation lock.
+	// A signed-in Web session cannot satisfy a request for the independent
+	// account directory when setup has omitted the HME service.
+	var channel string
+	switch {
+	case nativeHMECapabilityMissing(err), directorySetupRejected(err), Code(err) == CodeHMEAuthentication:
+		if !s.supportsAccountHMEOperation(domain.HMEIntentSync) {
+			return result, err
+		}
+		channel = domain.AutoLoginChannelAppleAccount
+	case Code(err) == CodeLoginRequired, Code(err) == CodeSessionExpired && explicitWebFailure(err, apple.ErrInvalidSession):
+		channel = domain.AutoLoginChannelICloudWeb
+	default:
+		return result, err
+	}
+	x, readErr := s.readHMEConnection(ctx, accountID)
+	if readErr != nil {
+		return result, readErr
+	}
+	if !x.configured || !x.providers[channel] || hmeChannelAuthenticated(x.info, channel) ||
+		domain.NormalizeAutoLoginCodeSource(x.config.CodeSource) != domain.AutoLoginCodeSourceTrustedDeviceLocal {
+		return result, err
+	}
+	return s.syncAliasesOnce(ctx, accountID, channel)
 }
 
-func (s *Service) syncAliasesOnce(ctx context.Context, accountID int64) (SyncResult, error) {
-	if err := s.ensureHMEOperation(ctx, accountID, domain.HMEIntentSync, ""); err != nil {
+func (s *Service) syncAliasesOnce(ctx context.Context, accountID int64, channel string) (SyncResult, error) {
+	if err := s.ensureHMEOperation(ctx, accountID, domain.HMEIntentSync, channel); err != nil {
 		return SyncResult{}, err
 	}
 	ctx, finish, flowErr := s.beginRuntimeFlow(ctx, accountID)
@@ -1126,7 +1149,16 @@ func (s *Service) syncAliasesOnce(ctx context.Context, accountID int64) (SyncRes
 	if err != nil {
 		return SyncResult{}, err
 	}
-	directory, err := s.readSyncDirectory(ctx, account)
+	var directory syncDirectory
+	if channel == domain.AutoLoginChannelAppleAccount {
+		directory, err = s.readAccountDirectoryForSync(ctx, account, ErrLoginRequired)
+	} else if web, webErr := s.GetSession(ctx, accountID); webErr != nil {
+		return SyncResult{}, webErr
+	} else if web.Status == StatusAuthenticated {
+		directory, err = s.readWebSyncDirectory(ctx, account, true)
+	} else {
+		directory, err = s.readSyncDirectory(ctx, account)
+	}
 	if err != nil {
 		return SyncResult{}, err
 	}

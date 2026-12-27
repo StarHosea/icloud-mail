@@ -2,6 +2,7 @@ package applefamily
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -26,10 +27,15 @@ func TestRemoveExternalMemberByKey(t *testing.T) {
 			svc, conn, repo := newAutoJoinTestFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/configurations/init":
+					http.SetCookie(w, &http.Cookie{Name: "setup-route", Value: "test", Path: "/", Secure: true})
 					bag := testFamilyBag()
 					bag["urls"].(map[string]any)["removeFromFamily"] = "https://setup.icloud.com/setup/family/region/removeFromFamily"
 					writeTestJSON(t, w, 200, bag)
 				case "/setup/family/getFamilyDetails":
+					if cookie, err := r.Cookie("setup-route"); err != nil || cookie.Value != "test" {
+						t.Error("missing setup route cookie")
+					}
+					http.SetCookie(w, &http.Cookie{Name: "family-session", Value: "test", Path: "/setup/family", Secure: true})
 					members := []any{map[string]any{"member-apple-id": "member@example.com", "member-dsid": "200002", "member-is-organizer": true, "is-me": true}}
 					if writes.Load() == 0 || rejected {
 						members = append(members, map[string]any{"member-apple-id": external, "member-dsid": int64(123456789012), "member-is-child-account": false})
@@ -42,7 +48,12 @@ func TestRemoveExternalMemberByKey(t *testing.T) {
 					if _, err := plist.Unmarshal(data, &body); err != nil || body["member-dsid"] != "123456789012" || len(body) != 1 || r.Method != "POST" {
 						t.Errorf("unexpected removal %v, %v", body, err)
 					}
-					if rejected {
+					cookie, cookieErr := r.Cookie("family-session")
+					authenticated := cookieErr == nil && cookie.Value == "test" &&
+						r.Header.Get("X-Apple-GS-Token") == base64.StdEncoding.EncodeToString([]byte("200002:icloud-token")) &&
+						r.Header.Get("X-Apple-Family-GS-Token") == base64.StdEncoding.EncodeToString([]byte("200002:family-token")) &&
+						r.Header.Get("X-Apple-ADSID") == "001122-02-test-adsid"
+					if rejected || !authenticated {
 						writeTestJSON(t, w, 200, map[string]any{"status": 1, "status-message": "You do not have the proper privileges to perform this action."})
 						return
 					}

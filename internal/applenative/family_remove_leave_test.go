@@ -102,11 +102,16 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 	)
 	orgCreds := familyTestCreds("org@example.com", "100001")
 	orgCreds.AnisetteHeaders["X-Apple-Requested-Partition"] = "1"
+	orgCreds.AnisetteHeaders["X-Apple-I-MD"] = "test-otp"
+	orgCreds.AnisetteHeaders["X-Apple-I-MD-M"] = "test-machine"
 	client := newFamilyTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/configurations/init":
 			writeJSON(t, w, http.StatusOK, testURLBag())
 		case "/setup/family/getFamilyDetails":
+			if r.Host != "setup.icloud.com" || r.Header.Get("X-Apple-Family-GS-Token") != basicFamilyToken(orgCreds.DSID, orgCreds.FamilyToken) {
+				t.Error("roster lookup and removal must use the same route and organizer")
+			}
 			members := []any{
 				map[string]any{
 					"member-dsid":             "100001",
@@ -131,8 +136,17 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 				"family-members":      members,
 			})
 		case "/setup/family/removeFromFamily":
-			if r.Host != "setup.icloud.com" || r.Header.Get("Accept") != "application/x-plist" {
-				t.Errorf("expected advertised host and plist response, got %s %s", r.Host, r.Header.Get("Accept"))
+			if r.Host != "setup.icloud.com" || r.Header.Get("Accept") != "application/json, text/plist, application/x-plist" {
+				t.Errorf("unexpected removal host or Accept: %s %s", r.Host, r.Header.Get("Accept"))
+			}
+			if r.Header.Get("Authorization") != "Basic "+basicFamilyToken(orgCreds.DSID, orgCreds.MMEAuthToken) ||
+				r.Header.Get("X-Apple-GS-Token") != basicFamilyToken(orgCreds.DSID, orgCreds.ICloudToken) ||
+				r.Header.Get("X-Apple-Family-GS-Token") != basicFamilyToken(orgCreds.DSID, orgCreds.FamilyToken) ||
+				r.Header.Get("X-Apple-ADSID") != orgCreds.ADSID {
+				t.Error("removal request used the wrong organizer identity")
+			}
+			if r.Header.Get("X-Apple-MD") != "test-otp" || r.Header.Get("X-Apple-MD-M") != "test-machine" {
+				t.Error("missing plist device headers")
 			}
 			bodyBytes, _ := io.ReadAll(r.Body)
 			mu.Lock()

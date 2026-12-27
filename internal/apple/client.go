@@ -645,6 +645,11 @@ func (c *Client) ListAliases(ctx context.Context, session Session) (list ListRes
 		return list, result, response.operationError("decode Hide My Email list", ErrInvalidResponse, err)
 	}
 	if !envelope.Success {
+		if isHMEAuthFailureBody(response.body) {
+			failure := response.operationError("list Hide My Email aliases", ErrHMEAuthentication, nil)
+			failure.WebSession = &diagnostics
+			return list, result, failure
+		}
 		return list, result, responseError("list Hide My Email aliases", ErrService, response)
 	}
 	if containsPaginationMarker(response.body) || containsPaginationMarker(envelope.Result) {
@@ -1631,7 +1636,9 @@ func (op *operation) requestSetupAction(
 		op.seedWebClientCookies(targetURL, op.session.DSID)
 		headers := op.serviceHeadersForURL(targetURL)
 		headers.Set("Accept", "*/*")
-		if len(body) > 0 {
+		if action == "accountLogin" && len(query) == 0 {
+			headers.Set("Content-Type", "application/json")
+		} else if len(body) > 0 {
 			headers.Set("Content-Type", "text/plain;charset=UTF-8")
 		} else {
 			headers.Del("Content-Type")
@@ -1656,20 +1663,55 @@ func (op *operation) requestSetupAction(
 	}
 }
 
+// AccountLogin rediscovers Web services for an existing, account-bound HME
+// session. Do not publish a different DSID or an unfinished challenge.
+func (c *Client) AccountLogin(ctx context.Context, session Session) (Session, error) {
+	if session.DSID == "" || session.SessionToken == "" {
+		return session, operationError("exchange Apple session token", ErrInvalidSession, 0, nil)
+	}
+	result := session
+	op, err := c.newOperationForContext(ctx, &result)
+	if err != nil {
+		return session, err
+	}
+	account, err := op.exchangeSessionToken(ctx, true)
+	if err != nil {
+		return session, err
+	}
+	if string(account.DSInfo.DSID) != session.DSID {
+		return session, operationError("recover Apple session identity", ErrInvalidResponse, http.StatusOK, nil)
+	}
+	result.applyAccount(account)
+	if requiresTwoFactor(result) {
+		return session, operationError("recover Apple session trust", ErrInvalidSession, http.StatusOK, nil)
+	}
+	op.persist(&result)
+	result.ValidatedAt = time.Now().UTC()
+	return result, nil
+}
+
 func (op *operation) accountLogin(ctx context.Context) (accountResponse, error) {
+	return op.exchangeSessionToken(ctx, false)
+}
+
+func (op *operation) exchangeSessionToken(ctx context.Context, extended bool) (accountResponse, error) {
 	if op.session.SessionToken == "" {
 		return accountResponse{}, operationError("exchange Apple session token", ErrInvalidSession, 0, nil)
 	}
 	op.resolveSetupRegion()
-	q := op.setupQuery()
-	if reqID, err := op.owner.newUUID(); err == nil && reqID != "" {
-		q.Set("requestId", reqID)
+	// HME accountLogin uses the regional setup endpoint without client parameters.
+	var q url.Values
+	if !extended {
+		q = op.setupQuery()
+		if reqID, err := op.owner.newUUID(); err == nil && reqID != "" {
+			q.Set("requestId", reqID)
+		}
 	}
 	response, targetURL, err := op.requestSetupAction(ctx, "exchange Apple session token", op.endpoints.Setup, "accountLogin", q, true, func() ([]byte, error) {
 		payload := map[string]any{
 			"accountCountryCode": op.session.CountryCode,
 			"dsWebAuthToken":     op.session.SessionToken,
-			"extended_login":     false,
+			"extended_login":     extended,
 		}
 		if op.session.TrustToken != "" {
 			payload["trustToken"] = op.session.TrustToken
@@ -1932,7 +1974,7 @@ func (op *operation) requestRaw(ctx context.Context, operation, method, rawURL s
 		}
 		normalizeSecFetchHeaders(req.Header, u.String())
 		persona := accountPersonaFromContextForSession(ctx, op.sessionRegion(), op.sessionCountryCode())
-		if strings.HasPrefix(u.Path, "/mailacct/") || strings.HasPrefix(u.Path, "/setup/ws/") {
+		if strings.HasPrefix(u.Path, "/mailacct/") || strings.HasPrefix(u.Path, "/setup/ws/") || strings.HasSuffix(u.Path, "/v2/hme/list") {
 			applyBrowserOnlyPersonaHeaders(req.Header, persona)
 		} else {
 			now := time.Now()

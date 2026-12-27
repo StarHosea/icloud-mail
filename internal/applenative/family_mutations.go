@@ -1122,6 +1122,8 @@ func (f *FamilyClient) RemoveFamilyMemberWithIdentity(ctx context.Context, creds
 			return domain.FamilySnapshot{}, ErrFamilyPrecondition
 		}
 	}
+	f.clearRosterCache()
+	f = f.removalSession()
 	urls, beforeDetails, before, err := f.readRosterWithDetails(ctx, creds)
 	if err != nil {
 		return domain.FamilySnapshot{}, err
@@ -1151,7 +1153,6 @@ func (f *FamilyClient) RemoveFamilyMemberWithIdentity(ctx context.Context, creds
 		return domain.FamilySnapshot{}, ErrUpstreamService
 	}
 	defer clear(body)
-	f.clearRosterCache()
 	writeRes, err := f.familyMutation(ctx, "removeFamilyMember", endpoint, body, creds, familyPlistMutation)
 	if err != nil && !errors.Is(err, ErrFamilyWriteUnconfirmed) {
 		return domain.FamilySnapshot{}, err

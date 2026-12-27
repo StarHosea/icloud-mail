@@ -28,6 +28,10 @@ func (s *Service) ensureHMEOperation(ctx context.Context, id int64, intent, chan
 	}()
 	requiredChannel := ""
 	switch intent {
+	case domain.HMEIntentSync:
+		if channel == domain.AutoLoginChannelAppleAccount || channel == domain.AutoLoginChannelICloudWeb {
+			requiredChannel = channel
+		}
 	case domain.HMEIntentCreate:
 		switch {
 		case channel == domain.AutoLoginChannelICloudWeb || domain.WebOnlyCreation(ctx) || channel == "auto" && domain.ScheduledCreationChannel(ctx) == domain.AutoLoginChannelICloudWeb:

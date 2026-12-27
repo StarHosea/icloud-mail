@@ -26,15 +26,13 @@ type syncDirectory struct {
 	fromNative  bool
 }
 
+// The Web session is bound to a stable DSID, just like a native session.
+// A different verified forwarding destination does not change ownership.
+// The account directory also explicitly supplies its selected destination.
 func (d syncDirectory) filterAliases(accountEmail string) ([]apple.Alias, int, error) {
-	if d.fromNative {
-		return filterNativeAliases(d.list, accountEmail)
-	}
-	return filterAliases(d.list, accountEmail)
+	return filterNativeAliases(d.list, accountEmail)
 }
 
-// Read directories before acquiring the publication lock. Explicit Web auth
-// failures and an unresolved 421 permit the independent Account read channel.
 func (s *Service) readSyncDirectory(ctx context.Context, account domain.Account) (syncDirectory, error) {
 	if native, err := s.nativeHMEForOperation(ctx, account.ID); err != nil {
 		return syncDirectory{}, err
@@ -46,6 +44,25 @@ func (s *Service) readSyncDirectory(ctx context.Context, account domain.Account)
 			return syncDirectory{list: list, fromNative: true}, mapAppleError(err, false)
 		}
 		return syncDirectory{}, errors.Join(errNativeHMEFallback, err)
+	}
+	return s.readWebSyncDirectory(ctx, account, false)
+}
+
+func (s *Service) readWebSyncDirectory(ctx context.Context, account domain.Account, manualImport bool) (syncDirectory, error) {
+	// Only explicit session/capability failures reach this fallback. Do not
+	// switch channels on a rate limit, a malformed directory or a timeout.
+	fallback := func(webErr error) (syncDirectory, error) {
+		if manualImport && s.nativeHME != nil && ctx.Err() == nil {
+			if ready, err := s.nativeHMEForOperation(ctx, account.ID); err != nil {
+				return syncDirectory{}, err
+			} else if ready {
+				list, err := s.nativeHME.NativeHMEList(ctx, account.ID)
+				if !nativeHMECapabilityMissing(err) {
+					return syncDirectory{list: list, fromNative: true}, mapAppleError(err, false)
+				}
+			}
+		}
+		return s.readAccountDirectoryForSync(ctx, account, webErr)
 	}
 	appleCtx, err := s.accountProxyForAccount(ctx, account)
 	if err != nil {
@@ -60,61 +77,52 @@ func (s *Service) readSyncDirectory(ctx context.Context, account domain.Account)
 			}
 		}
 		if errors.Is(err, ErrLoginRequired) || errors.Is(err, ErrSessionExpired) {
-			return s.readAccountDirectoryForSync(ctx, account, err)
+			return fallback(err)
 		}
 		return syncDirectory{}, err
 	}
-	validated, err := s.client.Validate(ctx, session)
-	if err != nil {
-		// On HTTP 401/403 from /validate (not only 421) when we still hold a
-		// trusted SessionToken, attempt one same-round accountLogin recovery
-		// before clearing the Web session.
-		var validateUpstream *apple.Error
-		if errors.As(err, &validateUpstream) &&
-			(validateUpstream.StatusCode == http.StatusUnauthorized || validateUpstream.StatusCode == http.StatusForbidden) &&
-			validateUpstream.Op == "validate Apple session" &&
-			strings.TrimSpace(session.SessionToken) != "" &&
-			!apple.IsRateLimited(err) && !errors.Is(err, apple.ErrTermsRequired) &&
-			ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			if loginClient, ok := s.client.(webSessionAccountLoginClient); ok {
-				recovered, recErr := loginClient.AccountLogin(ctx, session)
-				validated, err = recovered, recErr
-			} else if len(session.Cookies) > 0 {
-				// Strip stale WebAuth cookies so Apple /validate returns 421 and
-				// apple.Client.Validate executes its built-in accountLogin exchange.
-				clean := session
-				clean.Cookies = nil
-				recovered, recErr := s.client.Validate(ctx, clean)
-				validated, err = recovered, recErr
-			}
+	// iCloud.com lists directly against the service advertised by accountLogin.
+	// /validate can omit premiummailsettings or reject otherwise usable cookies.
+	// Refresh the binding only on a missing service or an explicit auth failure.
+	if manualImport && session.PremiumMailSettingsURL != "" && session.DSID != "" &&
+		!session.HSAChallengeRequired && session.WebVerification == nil && !session.TermsUpdateNeeded && !session.RepairNeeded &&
+		!session.ShowGCBDPrivacyNotice && !session.ShowApplePrivacyNotice {
+		list, updated, listErr := s.client.ListAliases(ctx, session)
+		if listErr == nil {
+			return s.webDirectoryResult(session, updated, list)
+		}
+		if !explicitWebFailure(listErr, apple.ErrHMEAuthentication) {
+			return syncDirectory{}, mapAppleError(listErr, false)
 		}
 	}
+	validated, err := s.refreshDirectorySession(ctx, session, manualImport)
 	if err != nil {
 		mapped := mapAppleError(err, false)
 		if explicitWebFailure(err, apple.ErrInvalidSession) {
 			if expireErr := s.removeSessionForIdentity(ctx, account.ID, identityOf(account)); expireErr != nil {
 				return syncDirectory{}, errors.Join(mapped, expireErr)
 			}
-			return s.readAccountDirectoryForSync(ctx, account, mapped)
+			return fallback(mapped)
 		}
 		// A failed trusted-token exchange (421) leaves the Web checkpoint intact.
 		// The independent Account directory may still serve this read.
-		var upstream *apple.Error
-		if errors.As(err, &upstream) && upstream.StatusCode == http.StatusMisdirectedRequest &&
-			!apple.IsRateLimited(err) && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			return s.readAccountDirectoryForSync(ctx, account, mapped)
+		if directorySetupRejected(err) && ctx.Err() == nil {
+			return fallback(mapped)
 		}
 		return syncDirectory{}, mapped
 	}
 	normalizeSession(&validated, record.AppleID, session.Region, s.now())
+	if err := forwardingSessionIdentity(session, validated); err != nil {
+		return syncDirectory{}, err
+	}
 	list, updated, err := s.client.ListAliases(ctx, validated)
 	if err != nil {
 		mapped := mapAppleError(err, false)
-		if explicitWebFailure(err, apple.ErrHMEAuthentication) {
+		if explicitWebFailure(err, apple.ErrHMEAuthentication) || (manualImport && explicitWebFailure(err, apple.ErrHMEUnavailable)) {
 			if checkpointErr := s.preserveValidatedDirectorySession(ctx, account, record, session, validated, false); checkpointErr != nil {
 				return syncDirectory{}, errors.Join(wrapPersistenceError(checkpointErr), mapped)
 			}
-			return s.readAccountDirectoryForSync(ctx, account, mapped)
+			return fallback(mapped)
 		}
 		if explicitWebFailure(err, apple.ErrInvalidSession) {
 			if expireErr := s.removeSessionForIdentity(ctx, account.ID, identityOf(account)); expireErr != nil {
@@ -123,8 +131,48 @@ func (s *Service) readSyncDirectory(ctx context.Context, account domain.Account)
 		}
 		return syncDirectory{}, mapped
 	}
-	normalizeSession(&updated, record.AppleID, validated.Region, s.now())
+	return s.webDirectoryResult(validated, updated, list)
+}
+
+func (s *Service) refreshDirectorySession(ctx context.Context, session apple.Session, manualImport bool) (apple.Session, error) {
+	loginClient, canExchange := s.client.(webSessionAccountLoginClient)
+	hasToken := strings.TrimSpace(session.SessionToken) != "" && session.DSID != ""
+	if manualImport && canExchange && hasToken {
+		return loginClient.AccountLogin(ctx, session)
+	}
+	validated, err := s.client.Validate(ctx, session)
+	// Validate already handles HTTP 421. Recover a rejected cookie once on
+	// 401/403 as well, without discarding a still valid trusted session token.
+	var upstream *apple.Error
+	if !hasToken || !errors.As(err, &upstream) || upstream.Op != "validate Apple session" ||
+		(upstream.StatusCode != http.StatusUnauthorized && upstream.StatusCode != http.StatusForbidden) ||
+		ctx.Err() != nil || apple.IsRateLimited(err) || errors.Is(err, apple.ErrTermsRequired) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return validated, err
+	}
+	if canExchange {
+		return loginClient.AccountLogin(ctx, session)
+	}
+	if len(session.Cookies) > 0 {
+		session.Cookies = nil
+		return s.client.Validate(ctx, session)
+	}
+	return validated, err
+}
+
+func (s *Service) webDirectoryResult(expected, updated apple.Session, list apple.ListResult) (syncDirectory, error) {
+	normalizeSession(&updated, expected.AppleID, expected.Region, s.now())
+	if err := forwardingSessionIdentity(expected, updated); err != nil {
+		return syncDirectory{}, err
+	}
 	return syncDirectory{list: list, web: updated}, nil
+}
+
+func directorySetupRejected(err error) bool {
+	var upstream *apple.Error
+	return errors.As(err, &upstream) && upstream.StatusCode == http.StatusMisdirectedRequest &&
+		(upstream.Op == "exchange Apple session token" || upstream.Op == "validate Apple session") &&
+		explicitWebFailure(err, apple.ErrService) && !errors.Is(err, apple.ErrTermsRequired)
 }
 
 func explicitWebFailure(err, kind error) bool {

@@ -69,7 +69,7 @@ func (s *Service) directoryForReconciliation(ctx context.Context, account domain
 	if err != nil {
 		return directory, false, err
 	}
-	if _, _, err := filterAliases(secondary.list, account.Email); err != nil {
+	if _, _, err := secondary.filterAliases(account.Email); err != nil {
 		return directory, false, err
 	}
 	merged := directory
@@ -81,7 +81,7 @@ func (s *Service) directoryForReconciliation(ctx context.Context, account domain
 			addresses[address] = true
 		}
 	}
-	if _, _, err := filterAliases(merged.list, account.Email); err != nil {
+	if _, _, err := merged.filterAliases(account.Email); err != nil {
 		return directory, false, err
 	}
 	return merged, true, nil

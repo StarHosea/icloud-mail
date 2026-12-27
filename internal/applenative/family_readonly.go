@@ -13,6 +13,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"sort"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/net/publicsuffix"
 	"howett.net/plist"
 
 	"icloud-api/internal/domain"
@@ -176,6 +178,7 @@ type FamilyClient struct {
 	confirmWait     time.Duration
 	attemptTimeout  time.Duration
 	confirmSleep    time.Duration
+	removingMember  bool
 
 	rosterMu       sync.Mutex
 	rosterDSID     string
@@ -338,6 +341,18 @@ func NewFamilyClient(transport http.RoundTripper, timeout time.Duration) *Family
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
+// A removal uses one fresh bag and one private cookie jar for the organizer
+// lookup, write and readback. The shared route cache cannot carry that state.
+func (f *FamilyClient) removalSession() *FamilyClient {
+	jar, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
+	return &FamilyClient{
+		client: &http.Client{Transport: f.client.Transport, Timeout: f.client.Timeout,
+			CheckRedirect: f.client.CheckRedirect, Jar: jar},
+		BeforeWrite: f.BeforeWrite, RefreshAnisette: f.RefreshAnisette, removingMember: true,
+		confirmWait: f.confirmWait, attemptTimeout: f.attemptTimeout, confirmSleep: f.confirmSleep,
+	}
+}
+
 func familyAppleURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.Port() != "" {
@@ -444,16 +459,23 @@ func (f *FamilyClient) applyHeaders(req *http.Request, credentials FamilyCredent
 	switch kind {
 	case familyJSONMutation:
 		req.Header.Set("Accept", "application/json; charset=UTF-8")
-	case familyPlistMutation:
-		req.Header.Set("Accept", "application/x-plist")
 	default:
 		req.Header.Set("Accept", "application/json, text/plist, application/x-plist")
 	}
 	req.Header.Set("Accept-Language", acceptLanguageHeader(route.Language, ""))
 	if credentials.MMEAuthToken != "" {
+		// FamilyCircle's removal flow binds Basic and both GS tokens to the
+		// organizer's numeric DSID. Keep AltDSID in its own header.
 		gsIdentity := strings.TrimSpace(credentials.ADSID)
-		if gsIdentity == "" {
+		if f.removingMember || gsIdentity == "" {
 			gsIdentity = credentials.DSID
+		}
+		if f.removingMember {
+			for _, suffix := range []string{"MD", "MD-M"} {
+				if value := req.Header.Get("X-Apple-I-" + suffix); value != "" {
+					req.Header.Set("X-Apple-"+suffix, value)
+				}
+			}
 		}
 		req.Header.Set("Authorization", "Basic "+basicFamilyToken(credentials.DSID, credentials.MMEAuthToken))
 		req.Header.Set("X-Apple-GS-Token", basicFamilyToken(gsIdentity, credentials.ICloudToken))
@@ -1089,7 +1111,8 @@ func (f *FamilyClient) request(ctx context.Context, method, endpoint string, pay
 	// 显式分区头优先；CHN/CN 注册国账号可托管在全球分区，国家码只在没有分区头时回退。
 	// removeFromFamily is resolved by the regional configuration service.
 	// Use its exact host, including when the CN bag advertises a global URL.
-	if preferChinaSetup("", baseCreds.AnisetteHeaders) && kind != familyBag && kind != familyPlistMutation {
+	advertised := kind == familyPlistMutation || kind == familyFresno && f.removingMember
+	if preferChinaSetup("", baseCreds.AnisetteHeaders) && kind != familyBag && !advertised {
 		rewriteChinaFamilyHost(u)
 	}
 	contentType := ""

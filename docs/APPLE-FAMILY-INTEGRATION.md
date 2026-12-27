@@ -62,7 +62,7 @@ Anisette 服务需要提供 `/v3/client_info`、`/v3/provisioning_session` 和 `
 
 `snapshot.members` 最多返回 10 个成员，包含脱敏的 `apple_id`、`member_key`、`display_name`、`organizer`、`self`、`child`、`status`，以及可识别的 `local_account_id` 和 `local_role`。`storage_participating` 仅在 Apple 明确返回该成员的共享储存状态时出现；`false` 表示明确未参与，字段缺省表示未知。`member_key` 是当前主号内的成员选择值，调用仍需管理员会话及该账号的操作权限。
 
-移除时优先提交列表中的 `member_key`；池内成员也可只传 `target_account_id`。兼容的 `member_apple_id` 要使用原始 Apple 登录身份，脱敏值仅用于展示。多个选择字段同时出现时须指向同一个成员。服务从该组织者的摘要取得原始身份，再读取 Apple 当前成员列表，确认唯一成年成员后执行移除。无效选择值或身份冲突返回 HTTP 400 和 `FAMILY_TARGET_INVALID`。
+移除时优先提交列表中的 `member_key`；池内成员也可只传 `target_account_id`。兼容的 `member_apple_id` 要使用原始 Apple 登录身份，脱敏值仅用于展示。多个选择字段同时出现时须指向同一个成员。服务从组织者的摘要取得原始身份，在同一个独立会话中读取 Apple 最新成员列表、核对唯一成年目标、提交移除并确认结果。移除请求使用 Apple 下发的服务地址和组织者的数字 DSID。Apple 明确拒绝时不会自动重试或改写本地名单。无效选择值或身份冲突返回 HTTP 400 和 `FAMILY_TARGET_INVALID`。
 
 添加成员使用组织者的设备和代理为目标账号取得临时 PET。Apple 要求受信任设备验证码时返回 HTTP 202，包含 `challenge_id`、`target_account_id`、`target_email` 和 `expires_at`。会话有效期为 10 分钟，连续 5 次错码后失效。成员添加成功与共享储存加入分别在响应中报告。
 
