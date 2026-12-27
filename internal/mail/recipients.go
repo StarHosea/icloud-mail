@@ -1423,9 +1423,17 @@ func hmeRouteHasConflictingAlias(
 // mail, other routing fields, or messages with conflicting delivery evidence.
 func nativeDeliveryHeader(raw []byte, parsed stdmail.Header, account domain.Account) stdmail.Header {
 	trusted := trustedDeliveryHeader(raw, parsed)
+	fields := parseOrderedHeaderFields(raw)
+	trailingHME := len(fields) > 0 && strings.EqualFold(fields[len(fields)-1].name, icloudHMEHeaderField)
+	if !trailingHME {
+		return trusted
+	}
+	// The generic trusted header filter accepts a trailing HME when it sees an
+	// Apple relay stamp. Recheck that edge case here with the account-specific
+	// direct-delivery evidence required for native iCloud mail.
+	delete(trusted, textproto.CanonicalMIMEHeaderKey(icloudHMEHeaderField))
 	if domain.NormalizeReceiveMode(account.ReceiveMode) != domain.ReceiveModeNative ||
-		domain.NormalizeMailboxType(account.MailboxType) != domain.MailboxTypeICloud ||
-		hasAnyHeader(trusted, []string{icloudHMEHeaderField}) {
+		domain.NormalizeMailboxType(account.MailboxType) != domain.MailboxTypeICloud {
 		return trusted
 	}
 	route, present, valid := parseICloudHMERoute(parsed)
@@ -1454,7 +1462,6 @@ func nativeDeliveryHeader(raw []byte, parsed stdmail.Header, account domain.Acco
 			return trusted
 		}
 	}
-	fields := parseOrderedHeaderFields(raw)
 	n := len(fields)
 	if n < 6 || !strings.EqualFold(fields[n-1].name, icloudHMEHeaderField) || !strings.EqualFold(fields[n-2].name, "X-JNJ") || len(headerValues(parsed, "X-JNJ")) != 1 {
 		return trusted

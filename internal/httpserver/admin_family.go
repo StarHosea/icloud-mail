@@ -480,12 +480,9 @@ func (s *Server) writeGSAAuthDiagnosticError(c *gin.Context, action string, err 
 			} else if _, exists := details["apple_error_code"]; !exists || details["apple_error_code"] == "" {
 				details["apple_error_code"] = codeHint
 			}
-			writeAdminAPIErrorDetails(c, http.StatusUnauthorized, "INVALID_CREDENTIALS",
-				fmt.Sprintf("Apple ID 或密码未通过认证（错误码 %s），请检查账号和密码是否正确后重试", codeHint), details)
-			return true
 		}
 		writeAdminAPIErrorDetails(c, http.StatusUnauthorized, "INVALID_CREDENTIALS",
-			"Apple ID 或密码未通过认证，请检查账号和密码是否正确后重试", details)
+			"Apple ID 密码未通过认证", details)
 		return true
 	}
 	if errors.Is(err, applenative.ErrRiskBlocked) {
