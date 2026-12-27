@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -1125,7 +1126,19 @@ func (s *Service) RemoveFamilyMember(ctx context.Context, organizerID, targetID 
 
 func shouldFallbackRemoveToTargetLeave(err error) bool {
 	var precondition *applenative.FamilyPreconditionError
-	return errors.As(err, &precondition) && precondition != nil && precondition.Check == "action_cannot_be_completed"
+	if errors.As(err, &precondition) && precondition != nil && precondition.Check == "action_cannot_be_completed" {
+		return true
+	}
+	var upstream *applenative.FamilyUpstreamError
+	if !errors.As(err, &upstream) || upstream == nil ||
+		upstream.HTTPStatus != http.StatusUnprocessableEntity || upstream.StatusCode != 1 {
+		return false
+	}
+	reason := upstream.ReasonClass
+	if reason == "" {
+		reason = applenative.ClassifyFamilyUpstreamReason(upstream.StatusCode, upstream.StatusMessage, upstream.BodyBytes)
+	}
+	return reason == "action_cannot_be_completed"
 }
 
 func (s *Service) LeaveFamily(ctx context.Context, accountID int64) (FamilyStatus, error) {

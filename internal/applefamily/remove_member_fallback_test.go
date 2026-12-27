@@ -30,8 +30,31 @@ func TestShouldFallbackRemoveToTargetLeave(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "unclassified upstream rejection",
-			err:  &applenative.FamilyUpstreamError{ReasonClass: "action_cannot_be_completed"},
+			name: "matching upstream rejection",
+			err: &applenative.FamilyUpstreamError{
+				HTTPStatus: 422, StatusCode: 1, ReasonClass: "action_cannot_be_completed",
+			},
+			want: true,
+		},
+		{
+			name: "matching upstream message without reason class",
+			err: &applenative.FamilyUpstreamError{
+				HTTPStatus: 422, StatusCode: 1, StatusMessage: "Cannot Complete Action", BodyBytes: 64,
+			},
+			want: true,
+		},
+		{
+			name: "wrong upstream status code",
+			err: &applenative.FamilyUpstreamError{
+				HTTPStatus: 422, StatusCode: 2, ReasonClass: "action_cannot_be_completed",
+			},
+			want: false,
+		},
+		{
+			name: "wrong upstream http status",
+			err: &applenative.FamilyUpstreamError{
+				HTTPStatus: 500, StatusCode: 1, ReasonClass: "action_cannot_be_completed",
+			},
 			want: false,
 		},
 		{

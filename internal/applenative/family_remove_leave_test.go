@@ -301,6 +301,42 @@ func TestRemoveFamilyMemberWithIdentity_PreservesLeavingMemberIsNull(t *testing.
 	}
 }
 
+func TestRemoveFamilyMemberWithIdentity_ClassifiesCannotCompleteActionHTTP422(t *testing.T) {
+	orgCreds := familyTestCreds("org@example.com", "100001")
+	client := newFamilyTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/configurations/init":
+			writeJSON(t, w, http.StatusOK, testURLBag())
+		case "/setup/family/getFamilyDetails":
+			writeJSON(t, w, http.StatusOK, map[string]any{
+				"is-member-of-family": true,
+				"family-id":           "fam-123",
+				"family-members": []any{
+					map[string]any{"member-dsid": "100001", "member-apple-id": "org@example.com", "member-is-organizer": true, "is-me": true, "member-is-child-account": false},
+					map[string]any{"member-dsid": "200002", "member-apple-id": "mem@example.com", "member-is-organizer": false, "is-me": false, "member-is-child-account": false},
+				},
+			})
+		case "/setup/mac/family/removeFamilyMember":
+			writeJSON(t, w, http.StatusUnprocessableEntity, map[string]any{
+				"status":         1,
+				"status-message": "Cannot Complete Action",
+			})
+		default:
+			t.Fatalf("unexpected request path: %s", r.URL.Path)
+		}
+	})
+
+	_, err := client.RemoveFamilyMemberWithIdentity(context.Background(), orgCreds, "200002", "mem@example.com")
+	var famUp *FamilyUpstreamError
+	if !errors.As(err, &famUp) || famUp == nil {
+		t.Fatalf("expected FamilyUpstreamError, got %v", err)
+	}
+	if famUp.Operation != "removeFamilyMember" || famUp.HTTPStatus != http.StatusUnprocessableEntity ||
+		famUp.StatusCode != 1 || famUp.ReasonClass != "action_cannot_be_completed" {
+		t.Fatalf("unexpected FamilyUpstreamError: %+v", famUp)
+	}
+}
+
 func TestLeaveFamily_MemberSuccess(t *testing.T) {
 	var (
 		left           atomic.Bool
