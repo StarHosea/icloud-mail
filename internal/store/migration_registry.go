@@ -57,8 +57,10 @@ var orderedSchemaRevisions = []schemaRevision{
 	{"system_default_proxy_config", (*Store).migrateSystemDefaultProxyConfig},
 	{"proxy_pool", (*Store).migrateProxyPool},
 	{"proxy_pool_exit_ip", (*Store).migrateProxyPoolExitIP},
-	{"proxy_pool_country_retry", (*Store).migrateProxyPoolCountryRetry},
 	{"exclusive_account_proxies", (*Store).migrateExclusiveAccountProxies},
+	// Append-only. Existing installations already recorded the previous
+	// exclusive_account_proxies revision at its original number.
+	{"proxy_pool_country_retry", (*Store).migrateProxyPoolCountryRetry},
 }
 
 func ExpectedUnifiedSchemaRevision() int { return len(orderedSchemaRevisions) }
