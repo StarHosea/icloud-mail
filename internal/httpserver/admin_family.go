@@ -691,7 +691,7 @@ func familyDiagnosticReasonClass(raw string) string {
 		"region_mismatch", "family_full", "already_in_family", "member_switch_limit",
 		"payment_required", "terms_required", "invalid_credentials_or_pet",
 		"child_account_restricted", "account_ineligible", "two_factor_required",
-		"verification_required", "action_cannot_be_completed", "empty_body", "unknown")
+		"verification_required", "insufficient_privileges", "action_cannot_be_completed", "empty_body", "unknown")
 }
 
 func familyDiagnosticContentType(raw string) string {
@@ -855,6 +855,11 @@ func formatFamilyUpstreamRejectionMessage(famUp *applenative.FamilyUpstreamError
 	}
 	if famUp != nil && (famUp.Operation == "removeFamilyMember" || famUp.Operation == "leaveFamily") {
 		switch familyDiagnosticReasonClass(famUp.ReasonClass) {
+		case "insufficient_privileges":
+			if famUp.Operation == "removeFamilyMember" {
+				return formatted + "。Apple 未授权本次移除。请在组织者的 iPhone 上打开「设置」→「家人共享」，选择该成员并移除，然后刷新名单。"
+			}
+			return formatted + "。Apple 未授权本次退出，请在本人设备的「家人共享」中确认。"
 		case "child_account_restricted":
 			return formatted + "：受限儿童账号无法直接移出或退出家庭组"
 		case "two_factor_required":

@@ -101,6 +101,7 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 		capturedBody   string
 	)
 	orgCreds := familyTestCreds("org@example.com", "100001")
+	orgCreds.AnisetteHeaders["X-Apple-Requested-Partition"] = "1"
 	client := newFamilyTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/configurations/init":
@@ -130,6 +131,9 @@ func TestRemoveFamilyMemberWithIdentity_MatchesByDSIDAndAlias(t *testing.T) {
 				"family-members":      members,
 			})
 		case "/setup/family/removeFromFamily":
+			if r.Host != "setup.icloud.com" || r.Header.Get("Accept") != "application/x-plist" {
+				t.Errorf("expected advertised host and plist response, got %s %s", r.Host, r.Header.Get("Accept"))
+			}
 			bodyBytes, _ := io.ReadAll(r.Body)
 			mu.Lock()
 			capturedMethod = r.Method

@@ -441,9 +441,12 @@ func (f *FamilyClient) applyHeaders(req *http.Request, credentials FamilyCredent
 	} else {
 		req.Header.Del("X-MMe-Nac-Version")
 	}
-	if kind == familyJSONMutation {
+	switch kind {
+	case familyJSONMutation:
 		req.Header.Set("Accept", "application/json; charset=UTF-8")
-	} else {
+	case familyPlistMutation:
+		req.Header.Set("Accept", "application/x-plist")
+	default:
 		req.Header.Set("Accept", "application/json, text/plist, application/x-plist")
 	}
 	req.Header.Set("Accept-Language", acceptLanguageHeader(route.Language, ""))
@@ -924,6 +927,10 @@ func ClassifyFamilyUpstreamReason(statusCode int, statusMessage string, bodyByte
 		return "empty_body"
 	}
 	switch {
+	case strings.Contains(lower, "do not have the proper privileges") ||
+		strings.Contains(lower, "insufficient privileges") ||
+		strings.Contains(lower, "没有足够的权限") || strings.Contains(lower, "没有相应的权限"):
+		return "insufficient_privileges"
 	case strings.Contains(lower, "country") || strings.Contains(lower, "region") ||
 		strings.Contains(lower, "storefront") || strings.Contains(lower, "different store") ||
 		strings.Contains(lower, "same store") || strings.Contains(lower, "partition"):
@@ -1034,7 +1041,8 @@ func extractFamilyRawStatus(obj map[string]any) string {
 
 func isExplicitFamilyBusinessRejectionReason(reason string) bool {
 	switch reason {
-	case "region_mismatch",
+	case "insufficient_privileges",
+		"region_mismatch",
 		"family_full",
 		"member_switch_limit",
 		"already_in_family",
@@ -1079,7 +1087,9 @@ func (f *FamilyClient) request(ctx context.Context, method, endpoint string, pay
 	baseCreds := credentials
 	baseCreds.AnisetteHeaders = cloneStringMap(credentials.AnisetteHeaders)
 	// 显式分区头优先；CHN/CN 注册国账号可托管在全球分区，国家码只在没有分区头时回退。
-	if preferChinaSetup("", baseCreds.AnisetteHeaders) && kind != familyBag {
+	// removeFromFamily is resolved by the regional configuration service.
+	// Use its exact host, including when the CN bag advertises a global URL.
+	if preferChinaSetup("", baseCreds.AnisetteHeaders) && kind != familyBag && kind != familyPlistMutation {
 		rewriteChinaFamilyHost(u)
 	}
 	contentType := ""

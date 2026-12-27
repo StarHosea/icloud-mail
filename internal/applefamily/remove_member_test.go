@@ -43,7 +43,7 @@ func TestRemoveExternalMemberByKey(t *testing.T) {
 						t.Errorf("unexpected removal %v, %v", body, err)
 					}
 					if rejected {
-						writeTestJSON(t, w, 422, map[string]any{"status": 1, "status-message": "目前无法完成此操作。"})
+						writeTestJSON(t, w, 200, map[string]any{"status": 1, "status-message": "You do not have the proper privileges to perform this action."})
 						return
 					}
 					writeTestJSON(t, w, 200, map[string]any{"status": 0})
@@ -68,7 +68,7 @@ func TestRemoveExternalMemberByKey(t *testing.T) {
 			}
 			if rejected {
 				var up *applenative.FamilyUpstreamError
-				if !errors.As(err, &up) || up.HTTPStatus != 422 || up.StatusCode != 1 || len(repo.snapshot.Members) != 2 {
+				if !errors.As(err, &up) || up.HTTPStatus != 200 || up.StatusCode != 1 || up.ReasonClass != "insufficient_privileges" || len(repo.snapshot.Members) != 2 {
 					t.Fatalf("rejection lost or snapshot changed: %v", err)
 				}
 				return
