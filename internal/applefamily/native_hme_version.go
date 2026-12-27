@@ -86,7 +86,13 @@ func (s *Service) nativeHMEUnavailableStillValid(ctx context.Context, accountID 
 			return false, nil
 		}
 		sec, parseErr := strconv.ParseInt(rawTS, 10, 64)
-		if parseErr != nil || s.now().Sub(time.Unix(sec, 0)) >= entitledNativeHMEUnavailableTTL {
+		ttl := entitledNativeHMEUnavailableTTL
+		// Reply-only settings are a stronger signal than an empty settings
+		// response. Still recheck on explicit refresh or a changed scope.
+		if urls["nativeHMEReplyOnly"] == "1" {
+			ttl = time.Hour
+		}
+		if parseErr != nil || s.now().Sub(time.Unix(sec, 0)) >= ttl {
 			return false, nil
 		}
 	}

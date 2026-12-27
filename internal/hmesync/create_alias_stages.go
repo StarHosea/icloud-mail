@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -229,12 +230,18 @@ func (s *Service) tryNativeAliasCreationPath(
 			return domain.Alias{}, true, effectiveChannel, attempt, guardErr
 		}
 		alias, createErr := s.createNativeAlias(ctx, accountID, effectiveChannel, probe)
-		if !s.allowNativeWebFallback(ctx, accountID) || !s.rememberNativeHMEUnavailable(ctx, accountID, createErr) {
-			return alias, true, effectiveChannel, attempt, createErr
-		}
-		if !probe {
-			if ensureErr := s.ensureHMEOperation(ctx, accountID, domain.HMEIntentCreate, effectiveChannel); ensureErr != nil {
-				return domain.Alias{}, true, effectiveChannel, attempt, ensureErr
+		// Device authentication does not guarantee a native HME endpoint.
+		// Reuse an existing session without triggering a background login.
+		if attempt.directoryUnavailable && isScheduledAutoCreation(ctx, probe) && ctx.Err() == nil && s.legacyHMEReady(ctx, accountID) {
+			s.rememberMissingNativeHME(ctx, accountID)
+		} else {
+			if !s.rememberNativeHMEUnavailable(ctx, accountID, createErr) {
+				return alias, true, effectiveChannel, attempt, createErr
+			}
+			if !probe {
+				if ensureErr := s.ensureHMEOperation(ctx, accountID, domain.HMEIntentCreate, effectiveChannel); ensureErr != nil {
+					return domain.Alias{}, true, effectiveChannel, attempt, ensureErr
+				}
 			}
 		}
 	}
@@ -334,7 +341,7 @@ func (r *aliasCreationRun) expireAutoSession(ctx context.Context, sessionErr err
 		}
 		return err
 	})
-	if r.requestedChannel == domain.AutoLoginChannelICloudWeb && !r.probe {
+	if !r.probe && (r.requestedChannel == domain.AutoLoginChannelICloudWeb || r.requestedChannel == "auto" && isScheduledAutoCreation(ctx, r.probe)) {
 		r.s.markAutomaticChannelDemandedOnExpiry(cleanupContext, r.accountID, domain.AutoLoginChannelICloudWeb)
 		r.s.NotifyAutomaticLogin(r.accountID)
 	}
@@ -522,6 +529,24 @@ func (r *aliasCreationRun) checkAliasCapacity(ctx context.Context) error {
 	return nil
 }
 
+// Validate already exchanges a trusted token after a 421. Only a second
+// rejection of that exchange warrants waking the configured device login.
+func (r *aliasCreationRun) rejectedWebExchange(ctx context.Context, session apple.Session, err error) bool {
+	if r.accountOnly || !isScheduledAutoCreation(ctx, r.probe) || ctx.Err() != nil || session.TrustToken == "" || session.SessionToken == "" {
+		return false
+	}
+	var upstream *apple.Error
+	if !errors.As(err, &upstream) || upstream.Op != "exchange Apple session token" || upstream.StatusCode != http.StatusMisdirectedRequest || !explicitWebFailure(err, apple.ErrService) || errors.Is(err, apple.ErrTermsRequired) {
+		return false
+	}
+	repo, ok := r.s.repo.(automaticLoginRepository)
+	if !ok {
+		return false
+	}
+	cfg, readErr := repo.GetAccountAutoLoginConfig(ctx, r.accountID)
+	return readErr == nil && cfg.Enabled && domain.NormalizeAutoLoginCodeSource(cfg.CodeSource) == domain.AutoLoginCodeSourceTrustedDeviceLocal
+}
+
 // loadAndValidateSession runs Stage 1-2: account/proxy/anti-ban/capacity
 // checks, session load + validation, directory list preflight, and checkpoint.
 func (r *aliasCreationRun) loadAndValidateSession(ctx context.Context) error {
@@ -651,6 +676,9 @@ func (r *aliasCreationRun) loadAndValidateSession(ctx context.Context) error {
 	}
 	if err != nil {
 		mapped := mapAppleError(err, false)
+		if r.rejectedWebExchange(ctx, session, err) {
+			mapped = wrapError(CodeSessionExpired, ErrSessionExpired, err)
+		}
 		if errors.Is(mapped, ErrSessionExpired) {
 			mapped = r.expireAutoSession(ctx, mapped)
 		}

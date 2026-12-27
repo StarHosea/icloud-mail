@@ -626,6 +626,8 @@ func diagnoseAliasCreationError(err error) aliasCreationErrorInfo {
 			info.code = "AUTO_CREATE_PLAN_CORRECTION_FAILED"
 		case errors.Is(err, errEmptyAliasAddress):
 			info.code = "APPLE_INVALID_ALIAS_RESPONSE"
+		case errors.Is(err, apple.ErrHMEUnavailable):
+			info.code = "APPLE_HME_UNAVAILABLE"
 		case errors.Is(err, apple.ErrInvalidSession):
 			info.code = "APPLE_SESSION_EXPIRED"
 		case errors.Is(err, apple.ErrAuthentication):
@@ -714,6 +716,7 @@ var aliasCreationErrorCodes = map[string]errorCodeMeta{
 	"APPLE_SIGNIN_RESTRICTED":             {"account_state", "Apple 已限制该主号登录，已保留自动创建计划"},
 	"APPLE_RISK_BLOCKED":                  {"account_state", "Apple 已拒绝该主号操作，已保留自动创建计划"},
 	"APPLE_ACCOUNT_TERMS_UPDATE_REQUIRED": {"account_state", "Apple 账户需要确认更新后的条款"},
+	"APPLE_HME_UNAVAILABLE":               {"apple_upstream", "当前 Apple 通道未提供隐藏邮箱服务，请检查 iCloud+ 权益和隐私邮箱的网页连接"},
 	"APPLE_HME_AUTH_FAILED":               {"account_state", "Apple 账户已通过验证，但隐藏邮箱目录未接受此会话；登录状态已保留，自动创建已暂停，请检查 iCloud 网页的隐藏邮箱服务"},
 	"APPLE_RATE_LIMITED":                  {"apple_upstream", "Apple 请求被限流，受影响通道冷却后继续执行；公共前置请求限流时暂停主号计划"},
 	"APPLE_ALIAS_CAPACITY_REACHED":        {"capacity", "Apple 已明确返回隐藏邮箱数量达到上限，请先在 Apple 端整理不再使用的地址；重新登录不会增加容量"},

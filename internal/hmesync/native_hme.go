@@ -33,7 +33,10 @@ type NativeHMEBackend interface {
 var errNativeHMEFallback = errors.New("native HME discovery selected an existing legacy channel")
 
 type nativeCreationAttemptKey struct{}
-type nativeCreationAttempt struct{ claimed bool }
+type nativeCreationAttempt struct {
+	claimed              bool
+	directoryUnavailable bool
+}
 
 type nativeHMEPause struct {
 	version string
@@ -532,13 +535,20 @@ func (s *Service) createNativeAlias(ctx context.Context, id int64, channel strin
 		if isoErr := s.checkScheduledSelfHealIsolation(ctx, id, probe); isoErr != nil {
 			return isoErr
 		}
+		domain.ReportAliasCreationProgress(ctx, domain.AliasCreationPhaseCheckingCapacity, autoCreateCheckingCapacityPercent, 0)
 		pending, pendingErr := repo.GetPendingAutoAliasConfirmationForChannel(ctx, id, "apple_native")
 		if pendingErr != nil && !errors.Is(pendingErr, store.ErrNotFound) {
 			return pendingErr
 		}
+		domain.ReportAliasCreationProgress(ctx, domain.AliasCreationPhaseCheckingForwarding, autoCreateCheckingForwardingPercent, 0)
 		listedAt := s.now()
 		list, err := s.nativeHME.NativeHMEList(ctx, id)
 		if err != nil {
+			// Only this first read is safe to switch. The same error after
+			// forwarding, generation or reservation must never replay a write.
+			if attempt, ok := ctx.Value(nativeCreationAttemptKey{}).(*nativeCreationAttempt); ok {
+				attempt.directoryUnavailable = errors.Is(pendingErr, store.ErrNotFound) && nativeHMECapabilityMissing(err)
+			}
 			return mapAppleError(err, false)
 		}
 		if _, _, err := filterNativeAliases(list, account.Email); err != nil {
@@ -679,6 +689,7 @@ func (s *Service) createNativeAlias(ctx context.Context, id int64, channel strin
 				return err
 			}
 		}
+		domain.ReportAliasCreationProgress(ctx, domain.AliasCreationPhasePreparingKey, autoCreatePreparingKeyPercent, 0)
 		preparedIntent, err := s.prepareCreationIntent(ctx, account, domain.ReceiveModeNative, list.Aliases, listedAt)
 		if err != nil {
 			return err

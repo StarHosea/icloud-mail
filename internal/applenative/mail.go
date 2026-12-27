@@ -337,6 +337,7 @@ func (c *nativeAccountSettings) load(ctx context.Context) error {
 		return ErrNativeMailUnavailable
 	}
 	delete(c.cache, "nativeTermsUpdateNeeded")
+	delete(c.cache, "nativeHMEReplyOnly")
 	for key, value := range nativeSettingsCache(doc) {
 		c.cache[key] = value
 	}
@@ -474,6 +475,17 @@ func nativeSettingsCache(doc map[string]any) map[string]string {
 			cache[key] = value
 		}
 	}
+	// A reply-to lookup is not an HME directory. Never derive a management
+	// endpoint from it or send native credentials to a Web-only route.
+	setHME := func(block map[string]any, keys ...string) {
+		for _, key := range keys {
+			raw := nativeSettingText(block, key)
+			if u, ok := allowedAppleURL(raw, "icloud.com", "icloud.com.cn"); ok && u.Opaque == "" && !strings.Contains(raw, "$") {
+				set("premiumMailSettingsURL", raw)
+				return
+			}
+		}
+	}
 	setMailPrimary := func(value string, authoritative bool) {
 		value = strings.TrimSpace(value)
 		if value == "" {
@@ -561,9 +573,15 @@ func nativeSettingsCache(doc map[string]any) map[string]string {
 		set("mailMMEAuthToken", nativeSettingText(plusMap(block["tokens"]), "mmeAuthToken", "MMeAuthToken", "MMEAuthToken"))
 		setMailPrimary(nativeSettingText(block, "primaryEmail"), false)
 		setMailPrimary(nativeSettingText(plusMap(block["appleAccountInfo"]), "primaryEmail"), false)
-		set("premiumMailSettingsURL", nativeSettingText(block, "premiumMailSettingsURL", "premiumMailSettingsUrl", "PremiumMailSettingsURL"))
+		setHME(block, "premiumMailSettingsURL", "premiumMailSettingsUrl", "PremiumMailSettingsURL")
 		for _, name := range []string{"com.apple.Dataclass.PremiumMailSettings", "PremiumMailSettings", "premiumMailSettings"} {
-			set("premiumMailSettingsURL", nativeSettingText(plusMap(block[name]), "url", "serviceURL", "service-url"))
+			premium := plusMap(block[name])
+			setHME(premium, "url", "serviceURL", "service-url")
+			if reply := nativeSettingText(premium, "hmeGetReplyToAddress"); reply != "" {
+				if u, ok := allowedAppleURL(reply, "icloud.com", "icloud.com.cn"); ok && u.Path == "/v1/hme/mail/getReplyTo" {
+					cache["nativeHMEReplyOnly"] = "1"
+				}
+			}
 		}
 		if clean := nativeCleanAppleServiceURL(nativeSettingText(block, "mccGatewayURL", "mccgatewayURL"), "icloud.com", "icloud.com.cn"); clean != "" {
 			set("nativeMCCGatewayURL", clean)
@@ -590,10 +608,8 @@ func nativeSettingsCache(doc map[string]any) map[string]string {
 		sort.Strings(deliveries)
 		cache["mailDeliveryEmails"] = strings.Join(deliveries, ",")
 	}
-	if raw := cache["premiumMailSettingsURL"]; raw != "" {
-		if u, ok := allowedAppleURL(raw, "icloud.com", "icloud.com.cn"); !ok || u.Opaque != "" || strings.Contains(raw, "$") {
-			delete(cache, "premiumMailSettingsURL")
-		}
+	if cache["premiumMailSettingsURL"] != "" {
+		delete(cache, "nativeHMEReplyOnly")
 	}
 	if raw := cache["nativeMCCGatewayURL"]; raw != "" {
 		if clean := nativeCleanAppleServiceURL(raw, "icloud.com", "icloud.com.cn"); clean == "" {

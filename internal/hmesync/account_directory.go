@@ -40,7 +40,9 @@ func (s *Service) readSyncDirectory(ctx context.Context, account domain.Account)
 		return syncDirectory{}, err
 	} else if native {
 		list, err := s.nativeHME.NativeHMEList(ctx, account.ID)
-		if !s.rememberNativeHMEUnavailable(ctx, account.ID, err) {
+		if ctx.Err() == nil && nativeHMECapabilityMissing(err) && s.legacyHMEReady(ctx, account.ID) {
+			s.rememberMissingNativeHME(ctx, account.ID)
+		} else if !s.rememberNativeHMEUnavailable(ctx, account.ID, err) {
 			return syncDirectory{list: list, fromNative: true}, mapAppleError(err, false)
 		}
 		return syncDirectory{}, errors.Join(errNativeHMEFallback, err)
