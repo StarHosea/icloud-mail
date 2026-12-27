@@ -8555,11 +8555,21 @@ components:
     AdminProxyInput:
       type: object
       additionalProperties: false
-      required: [enabled]
+      description: 新建时省略 proxy 自动分配。编辑时省略保留原设置，待分配账号尝试补分配。
+      oneOf:
+        - required: [pool_mode]
+          maxProperties: 1
+        - required: [enabled]
+          not: {required: [pool_mode]}
+        - maxProperties: 0
       properties:
+        pool_mode:
+          type: string
+          enum: [auto, prefer]
+          description: 自动分配独占代理，编辑时换用新代理。兼容值 prefer 等效于 auto。无可用代理返回 409 PROXY_POOL_EMPTY。
         enabled:
           type: boolean
-          description: 开启且已保存落地代理地址时启用；关闭后该主号直连。
+          description: true 使用手动代理，false 明确不使用代理并释放池内绑定。
         endpoint:
           type: string
           writeOnly: true
@@ -8580,8 +8590,15 @@ components:
     AdminProxyStatus:
       type: object
       additionalProperties: false
-      required: [enabled, configured, upstream_configured]
+      required: [enabled, configured, upstream_configured, pending]
       properties:
+        pending: {type: boolean, description: 等待分配代理时暂停连接}
+        pool_id: {type: integer, format: int64}
+        exit_ip: {type: string}
+        exit_country: {type: string}
+        exit_checked_at: {type: string, format: date-time}
+        endpoint_masked: {type: string}
+        upstream_masked: {type: string}
         enabled: {type: boolean}
         configured: {type: boolean}
         upstream_configured: {type: boolean}

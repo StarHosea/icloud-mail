@@ -12,7 +12,7 @@ This guide explains the built-in account protection features in `iCloud Mail` in
 | --- | --- | --- | --- | --- |
 | **Native Device Fingerprint Isolation** | Gives each account its own virtual Mac identity and hardware attestation, preventing shared fingerprints | **On** | No action needed | Automatic |
 | **2-Hop Chain Proxy & Network Fence** | Routes traffic through Exit Proxy + optional Upstream Relay; proxied accounts never leak the host IP | **Per account** | When assigning proxies to accounts | Account Details → Proxy |
-| **Direct Accounts Allowed by Default** | Accounts without a proxy continue working normally after upgrades | **Allowed** | Turn on **Strict Dedicated Proxy Isolation** only if you want to block all direct accounts | Security → Anti-Ban Guard |
+| **Dedicated proxy** | Accounts use individual proxies unless explicitly set to direct | **Automatic** | Turn on **Strict Dedicated Proxy Isolation** only if you want to block all direct accounts | Security → Anti-Ban Guard |
 | **5D Proxy Checkup & Geo/Datacenter Guards** | Checks exit IP, country/city, timezone, ASN/carrier, and IP type (residential/ISP/datacenter) against the account region | **Checkup on; blocking off** | Turn on blocking once your proxies are verified and you want strict region/IP enforcement | Account Details → Proxy; Security → Anti-Ban Guard |
 | **New Account Warmup Ramp** | Gradually scales up background auto-creation for newly trusted devices (**manual creation is always exempt**) | **On** | Click **Exempt Warmup** on mature accounts, or adjust ramp speed in settings | Account Details; Security → Anti-Ban Guard |
 | **Persisted Egress Cascade Breaker** | Cools down a shared exit route automatically when multiple accounts hit risk errors; survives container restarts | **On** | Default trips at 2 accounts for 30 min; tune thresholds for large shared exits | Security → Anti-Ban Guard |
@@ -24,7 +24,7 @@ This guide explains the built-in account protection features in `iCloud Mail` in
 
 ## 1. Proxy Isolation, 2-Hop Chaining & Direct Accounts
 
-- **Direct accounts are not blocked by default**: In **Security → Anti-Ban Guard**, **Strict Dedicated Proxy Isolation** is **off by default**, so accounts without proxies keep working smoothly.
+- Accounts get individual proxies by default. Unassigned accounts stay paused. Select **No proxy** for direct connections. Strict Dedicated Proxy Isolation is off by default.
 - **No direct IP leaks for proxied accounts**: Once a proxy is enabled on an account, all sign-in, keep-alive, family, store, and creation traffic is forced through that proxy. If the proxy fails, the request stops with an error and **never silently falls back to the server IP**.
 - **2-hop chain proxy**: Each account supports an **Exit Proxy** plus an optional **Upstream Proxy** (`http`, `https`, `socks5`, `socks5h`)—useful for `Relay → Residential Exit → Apple` setups.
 - **Sidecar network fence**: When running `device-sidecar`, proxied accounts automatically enable a low-level network fence that blocks child processes from bypassing the proxy. To enforce it globally for every sidecar worker, set `SIDECAR_FENCE_BLOCK_NON_LOOPBACK=1` in `.env`.
@@ -130,7 +130,7 @@ If you deploy `device-sidecar` (`compose.sidecar.yaml` or a merged single-file c
 ## FAQ
 
 **1. Will direct accounts without proxies be blocked after upgrading?**
-No. **Strict Dedicated Proxy Isolation**, **Cross-Region Blocking**, and **Datacenter IP Blocking** are all off by default, so existing direct accounts keep running normally.
+Saved opt-outs remain direct. Accounts without settings get a proxy automatically or stay paused until one becomes available. Select **No proxy** to opt out.
 
 **2. Does warmup throttle manual alias creation?**
 No. Warmup applies only to background **auto-creation**. Manual single creation and manual batch creation jobs are completely exempt.

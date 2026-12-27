@@ -167,3 +167,19 @@ func TestCNIMAPDirectSwitchRouting(t *testing.T) {
 		t.Fatalf("dedicated proxy must override CNIMAPDirect=true, got %+v", eff)
 	}
 }
+
+func TestStoredProxyModesForMail(t *testing.T) {
+	prev := netproxy.DefaultEgress()
+	t.Cleanup(func() { netproxy.SetDefaultEgress(prev) })
+	netproxy.SetDefaultEgress(netproxy.Config{Endpoint: "http://proxy.example.com:8080"})
+	f := &Fetcher{}
+	account := domain.Account{ID: 10, Proxy: &domain.AccountProxyConfig{PoolMode: "auto"}}
+	if _, err := f.accountSettings(account, fetchSettings{cnIMAPDirect: true}); err == nil {
+		t.Fatal("pending account connected")
+	}
+	account.Proxy = &domain.AccountProxyConfig{Revision: 1}
+	settings, err := f.accountSettings(account, fetchSettings{})
+	if err != nil || settings.proxy != nil {
+		t.Fatal("direct account inherited global settings")
+	}
+}

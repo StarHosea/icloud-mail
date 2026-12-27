@@ -266,6 +266,8 @@
                     <el-tag v-else-if="row.mailboxType !== 'custom' && row.receiveMode === 'none'" size="small" type="info" effect="plain" disable-transitions>{{ t("accountsSec.badges.deviceOnly", {}, "纯设备") }}</el-tag>
                     <el-tag v-else-if="row.mailboxType !== 'custom' && row.receiveMode === 'webmail'" size="small" type="info" effect="plain" disable-transitions>{{ t("accountsSec.badges.webmail", {}, "网页收件") }}</el-tag>
                     <el-tag v-if="row.proxy?.enabled" size="small" type="info" effect="plain" disable-transitions>{{ t("accountsSec.badges.dedicatedProxy", {}, "独立代理") }}</el-tag>
+                    <el-tag v-else-if="row.proxy?.pending" size="small" type="warning">{{ tt("代理待分配", "Awaiting proxy") }}</el-tag>
+                    <el-tag v-else size="small" type="info">{{ tt("不使用代理", "No proxy") }}</el-tag>
                     <el-tag v-if="isRowDisabled(row)" size="small" type="info" effect="plain" disable-transitions>{{ t("common.disabled", {}, "已停用") }}</el-tag>
                     <small>{{ row.name ? tt(`备注：${row.name}`, `Note: ${row.name}`) : t("accountsSec.common.noNote", {}, "未填写备注") }}</small>
                   </div>

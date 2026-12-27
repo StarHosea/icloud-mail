@@ -165,12 +165,14 @@ func (s *Service) StartDeviceOnboard(ctx context.Context, adminID int64, input D
 		return result, err
 	}
 	account := domain.Account{Name: strings.TrimSpace(input.Name), AccountRole: input.AccountRole, Email: input.AppleLoginID, AppleLoginID: input.AppleLoginID, ReceiveMode: domain.ReceiveModeNone, MailboxType: domain.MailboxTypeICloud, IMAPHost: "imap.mail.me.com", IMAPPort: 993, Enabled: true, Proxy: input.Proxy}
+	// Save the selected partition even when automatic sign-in is off.
+	account.AutoLogin = &domain.AccountAutoLoginConfig{Region: input.Region, CodeSource: domain.AutoLoginCodeSourceTrustedDeviceLocal}
 	if input.EnableAutoLogin {
 		box, err := s.cipher.EncryptAccountAutoLogin(input.AppleLoginID, secure.AccountAutoLoginCredentials{Password: string(input.Password), CodeSource: domain.AutoLoginCodeSourceTrustedDeviceLocal, DeviceOnboardPending: true, WebChannelPolicy: domain.AutoLoginWebChannelPolicyOnDemand})
 		if err != nil {
 			return result, err
 		}
-		account.AutoLogin = &domain.AccountAutoLoginConfig{Enabled: false, Region: input.Region, CodeSource: domain.AutoLoginCodeSourceTrustedDeviceLocal, CredentialsCiphertext: box}
+		account.AutoLogin.CredentialsCiphertext = box
 	}
 	account, err = repo.CreateAccount(ctx, account)
 	if err != nil {

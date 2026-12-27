@@ -34,6 +34,12 @@ func TestRequestTransportUsesDefaultEgressUnlessCustomOrExplicit(t *testing.T) {
 		t.Fatal("expected requestTransport to use fallback proxy transport rather than direct transport")
 	}
 
+	directCtx := WithDirectAccount(WithProxy(context.Background(), netproxy.DefaultEgress()), 42)
+	directRT, err := client.requestTransport(directCtx)
+	if err != nil || directRT == rt {
+		t.Fatalf("explicit direct route used fallback: %v", err)
+	}
+
 	// Explicit context proxy should produce a distinct transport from the fallback.
 	explicitRT, err := client.requestTransport(WithAccountProxy(context.Background(), 42, netproxy.Config{
 		Endpoint: "socks5://203.0.113.88:1080",

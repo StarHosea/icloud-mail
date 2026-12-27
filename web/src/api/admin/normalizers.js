@@ -128,6 +128,7 @@ const ACCOUNT_SCHEMA = {
   proxy: (src) => {
     const p = firstDefined(src, "proxy", "Proxy") || {};
     return normalizeRecord(p, {
+      pending: F.bool(false),
       enabled: F.bool(false),
       configured: F.bool(false),
       upstreamConfigured: F.bool(false),

@@ -23,8 +23,6 @@
     <div class="sdp-priority lg-crystal-subrow">
       <div class="sdp-priority__chain">
         <span class="sdp-priority__label">{{ t("securitySec.antiBan.defaultProxy.priorityLabel") }}</span>
-        <span class="sdp-step">{{ t("securitySec.antiBan.defaultProxy.prioAccount") }}</span>
-        <span class="sdp-arrow" aria-hidden="true">→</span>
         <span class="sdp-step" :class="{ 'is-active': state.effective_source === 'admin' }">
           {{ t("securitySec.antiBan.defaultProxy.prioAdmin") }}
         </span>

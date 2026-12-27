@@ -65,8 +65,9 @@
             <div>
               <dt>{{ tt("网络出口", "Network Egress") }}</dt>
               <dd>
-                <el-tag :type="doctor.route.proxyIsolated ? 'success' : 'info'" size="small" effect="plain">
-                  {{ doctor.route.proxyIsolated ? tt("独立代理 ({egress})", "Dedicated Proxy ({egress})", { egress: humanizeEgressKey(doctor.route.egressKey) }) : tt("默认直连出口", "Default Host Egress") }}
+                <el-tag v-if="doctor.route.egressKey === 'pending'" type="warning" size="small">{{ tt("代理待分配", "Awaiting proxy") }}</el-tag>
+                <el-tag v-else :type="doctor.route.proxyIsolated ? 'success' : 'info'" size="small" effect="plain">
+                  {{ doctor.route.proxyIsolated ? tt("独立代理 ({egress})", "Dedicated Proxy ({egress})", { egress: humanizeEgressKey(doctor.route.egressKey) }) : tt("不使用代理", "No proxy") }}
                 </el-tag>
               </dd>
             </div>

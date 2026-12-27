@@ -533,7 +533,10 @@ func (s *Service) buildAntiBanRiskGraph(ctx context.Context, snapshot *antiBanGr
 			cp := p
 			profPtr = &cp
 		}
-		isDirect := (acc.Proxy == nil || !acc.Proxy.Enabled) && strings.TrimSpace(netproxy.DefaultEgress().Endpoint) == ""
+		if acc.Proxy.AwaitingProxy() {
+			continue
+		}
+		isDirect := acc.Proxy.Direct() || (acc.Proxy == nil || !acc.Proxy.Enabled) && strings.TrimSpace(netproxy.DefaultEgress().Endpoint) == ""
 		egressKey := "direct"
 		if profPtr != nil && strings.TrimSpace(profPtr.ExitIP) != "" {
 			egressKey = profPtr.ExitIP

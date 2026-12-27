@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,15 +20,22 @@ import (
 	"icloud-api/internal/store"
 )
 
-func writePoolConflict(c *gin.Context, err error) bool {
+func poolConflict(err error) (string, string) {
 	switch {
 	case errors.Is(err, store.ErrProxyPoolEmpty):
-		writeAdminAPIError(c, http.StatusConflict, "PROXY_POOL_EMPTY", "代理池没有可用的空闲代理，请先导入或检查代理。")
+		return "PROXY_POOL_EMPTY", "没有可分配的独立代理，请导入或检测代理，或在账号设置中选择不使用代理。"
 	case errors.Is(err, store.ErrProxyInUse):
-		writeAdminAPIError(c, http.StatusConflict, "PROXY_IN_USE", "代理已分配或已移除，请刷新后重试。")
-	default:
+		return "PROXY_IN_USE", "代理或出口 IP 已被占用，或代理已移除，请刷新后重试。"
+	}
+	return "", ""
+}
+
+func writePoolConflict(c *gin.Context, err error) bool {
+	code, message := poolConflict(err)
+	if code == "" {
 		return false
 	}
+	writeAdminAPIError(c, http.StatusConflict, code, message)
 	return true
 }
 
@@ -45,7 +53,12 @@ func (s *Server) adminProxyPool(c *gin.Context) {
 			s.writeAdminAPIInternalError(c, err)
 			return
 		}
-		writeAdminAPIData(c, 200, gin.H{"items": items, "check": check})
+		others, err := s.store.ListNonPoolAccounts(ctx)
+		if err != nil {
+			s.writeAdminAPIInternalError(c, err)
+			return
+		}
+		writeAdminAPIData(c, 200, gin.H{"items": items, "check": check, "non_pool_accounts": others})
 	case http.MethodPost:
 		var input struct {
 			Protocol string `json:"protocol"`
@@ -84,9 +97,12 @@ func (s *Server) adminProxyPool(c *gin.Context) {
 				return
 			}
 		}
+		if count > 0 {
+			s.proxyPoolChecks.enqueue(true)
+		}
 		session := mustSession(c)
 		s.audit(c, &session.AdminID, session.Username, "proxy_pool_import", "system", "proxy_pool", "success", fmt.Sprintf("imported=%d invalid=%d", count, len(invalid)))
-		writeAdminAPIData(c, 200, gin.H{"imported": count, "duplicates": len(items) - count, "invalid_lines": invalid})
+		writeAdminAPIData(c, 200, gin.H{"check": s.proxyPoolChecks.snapshot(), "imported": count, "duplicates": len(items) - count, "invalid_lines": invalid})
 	case http.MethodDelete:
 		id, ok := adminAPIParseID(c)
 		if !ok {
@@ -124,30 +140,18 @@ func (s *Server) adminProxyPool(c *gin.Context) {
 }
 
 // No Apple authentication or mail data is sent by the connectivity check.
-func (s *Server) checkPoolProxy(ctx context.Context, id int64, manual bool) (int, bool, error) {
+func (s *Server) verifyPoolSpare(ctx context.Context, id int64) bool {
 	raw, err := s.store.PoolProbeEndpoint(ctx, id)
 	if err != nil {
-		return 0, false, err
+		return false
 	}
 	proxy := netproxy.Config{Endpoint: raw}
 	ok := poolTLSReachable(ctx, proxy)
 	if ctx.Err() != nil {
-		return 0, false, ctx.Err()
-	}
-	if manual {
-		var ip, country string
-		if ok && !s.familyService.IsPanicStopActive(ctx) {
-			// Look up the exit without modifying any account's risk profile.
-			profile, err := s.familyService.ProbeProxyEgressProfile(ctx, domain.Account{}, proxy)
-			if err == nil {
-				ip, country = profile.ExitIP, profile.CountryCode
-			}
-		}
-		failures, err := s.store.RecordManualPoolProbe(ctx, id, ok, ip, country)
-		return failures, ip != "", err
+		return false
 	}
 	failures, err := s.store.RecordPoolProbe(ctx, id, ok)
-	return failures, false, err
+	return err == nil && failures == 0
 }
 
 func poolTLSReachable(ctx context.Context, proxy netproxy.Config) bool {
@@ -161,16 +165,39 @@ func poolTLSReachable(ctx context.Context, proxy netproxy.Config) bool {
 	return tls.Client(conn, &tls.Config{ServerName: "www.icloud.com", MinVersion: tls.VersionTLS12}).HandshakeContext(probe) == nil
 }
 
-// RunProxyPool waits for explicit administrator checks only.
+// Network probes happen outside the allocation transaction. Pending imports
+// are recovered after restart or when an external-request pause is lifted.
 func (s *Server) RunProxyPool(ctx context.Context) {
 	wake := s.proxyPoolChecks.trigger()
+	retry := time.NewTicker(time.Minute)
+	defer retry.Stop()
+	assign := func() {
+		if err := s.store.AssignMissingProxies(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Warn("待分配账号代理补分配失败")
+		}
+	}
+	queuePending := func() {
+		if s.familyService == nil || s.familyService.IsPanicStopActive(ctx) {
+			return
+		}
+		if pending, err := s.store.HasPendingProxyChecks(ctx); err != nil {
+			s.logger.Warn("待检测代理读取失败")
+		} else if pending {
+			s.proxyPoolChecks.enqueue(true)
+		}
+	}
+	queuePending()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-retry.C:
+			queuePending()
+			assign()
+			continue
 		case <-wake:
 		}
-		if s.familyService.IsPanicStopActive(ctx) {
+		if s.familyService == nil || s.familyService.IsPanicStopActive(ctx) {
 			s.proxyPoolChecks.finish(true)
 			continue
 		}
@@ -180,35 +207,70 @@ func (s *Server) RunProxyPool(ctx context.Context) {
 			s.proxyPoolChecks.finish(true)
 			continue
 		}
+		if s.proxyPoolChecks.snapshot().ImportOnly {
+			items = slices.DeleteFunc(items, func(p store.ProxyPoolItem) bool { return !p.PendingCheck })
+		}
 		s.proxyPoolChecks.begin(len(items))
-		s.checkProxyPool(ctx, items)
-		s.proxyPoolChecks.finish(ctx.Err() != nil)
+		err = s.checkProxyPool(ctx, items)
+		if err != nil && ctx.Err() == nil {
+			s.logger.Warn("代理检测未完成")
+		}
+		s.proxyPoolChecks.finish(err != nil)
 	}
 }
 
-func (s *Server) checkProxyPool(ctx context.Context, items []store.ProxyPoolItem) {
+func (s *Server) checkProxyPool(ctx context.Context, items []store.ProxyPoolItem) error {
+	results := make([]store.ProxyImportProbe, len(items))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 8)
-	for _, p := range items {
-		if !p.Enabled || p.Risk != "" && p.Risk != "network" {
-			s.proxyPoolChecks.record(-1, false)
-			continue
-		}
+	for i, p := range items {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			if ctx.Err() != nil || s.familyService.IsPanicStopActive(ctx) {
-				s.proxyPoolChecks.record(-1, false)
+			if ctx.Err() != nil || !p.Enabled || p.Risk != "" && p.Risk != "network" || s.familyService.IsPanicStopActive(ctx) {
+				s.proxyPoolChecks.record(-1, false, false)
 				return
 			}
-			n, ip, err := s.checkPoolProxy(ctx, p.ID, true)
+			raw, err := s.store.PoolProbeEndpoint(ctx, p.ID)
 			if err != nil {
-				n = -1
+				s.proxyPoolChecks.record(-1, false, false)
+				return
 			}
-			s.proxyPoolChecks.record(n, ip)
+			proxy := netproxy.Config{Endpoint: raw}
+			r := store.ProxyImportProbe{ID: p.ID, Online: poolTLSReachable(ctx, proxy)}
+			if ctx.Err() != nil || s.familyService.IsPanicStopActive(ctx) {
+				s.proxyPoolChecks.record(-1, false, false)
+				return
+			}
+			// Failure of the location service alone does not make a proxy offline.
+			if r.Online || p.PendingCheck {
+				if profile, err := s.familyService.ProbeProxyEgressProfile(ctx, domain.Account{}, proxy); err == nil {
+					r.IP, r.Country = profile.ExitIP, profile.CountryCode
+				}
+			}
+			failures := 0
+			if p.PendingCheck {
+				results[i] = r
+				if !r.Online {
+					failures = 1
+				}
+			} else {
+				failures, err = s.store.RecordManualPoolProbe(ctx, r.ID, r.Online, r.IP, r.Country)
+				if err != nil {
+					failures = -1
+				}
+			}
+			s.proxyPoolChecks.record(failures, r.IP != "", r.Country != "")
 		})
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if s.familyService == nil || s.familyService.IsPanicStopActive(ctx) {
+		return applefamily.ErrAntiBanPanicStop
+	}
+	return s.store.CompleteProxyImport(ctx, slices.DeleteFunc(results, func(r store.ProxyImportProbe) bool { return r.ID == 0 }))
 }
 
 // A caller may hold the account lock while dialing. Hand off the failure
@@ -243,15 +305,15 @@ func (s *Server) switchPoolProxy(ctx context.Context, id, accountID, revision in
 		return err
 	}
 	var p store.ProxyPoolItem
-	var spares, retry []int64
+	var spares, retry []store.ProxyPoolItem
 	for _, item := range items {
 		if item.ID == id {
 			p = item
-		} else if item.AccountID == 0 && item.Risk == "" {
+		} else if item.AccountID == 0 && !item.PendingCheck && item.Risk == "" {
 			if item.Failures == 0 {
-				spares = append(spares, item.ID)
+				spares = append(spares, item)
 			} else {
-				retry = append(retry, item.ID)
+				retry = append(retry, item)
 			}
 		}
 	}
@@ -259,15 +321,21 @@ func (s *Server) switchPoolProxy(ctx context.Context, id, accountID, revision in
 		(!remove && (p.Revision != revision || p.Failures == 0)) {
 		return store.ErrInvalidAccountProxy
 	}
-	for _, candidate := range append(spares, retry...) {
+	loc, err := s.store.AccountProxyLocation(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	candidates := append(spares, retry...)
+	slices.SortStableFunc(candidates, func(a, b store.ProxyPoolItem) int { return loc.Rank(a.Country) - loc.Rank(b.Country) })
+	for _, spare := range candidates {
+		candidate := spare.ID
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if s.familyService.IsPanicStopActive(ctx) {
 			return store.ErrInvalidAccountProxy
 		}
-		n, _, err := s.checkPoolProxy(ctx, candidate, false)
-		if err != nil || n != 0 {
+		if !s.verifyPoolSpare(ctx, candidate) {
 			continue
 		}
 		err = s.withAccountLock(ctx, accountID, func() error {

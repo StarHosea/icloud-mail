@@ -29,13 +29,13 @@
 | **Bulk & Scheduled Creation** | Create aliases on demand or replenish automatically with smart pacing and new-device warmup (up to ~23/hr per account in dual mode, ~5/hr in web-only mode; manual creation is always exempt). |
 | **Project Pools & Auto OTP** | Isolate aliases by project so verification codes never collide; claim mailboxes and wait for new OTPs via simple HTTP long-polling APIs, with webhook notifications and automatic cleanup. |
 | **Web Inbox, Share Links & IMAP** | Read messages right inside the dashboard, generate login-free read-only share links (last 5 emails with auto-extracted codes), or connect any mail client over read-only IMAPS (`1993`). |
-| **Layered Proxy & Guardrails** | Combine **per-account 2-hop proxies** with an optional **global fallback egress proxy** (per-account always wins; hot-applied without restarts), 5D exit checkups, Safari TLS profiling, persisted cascade circuit breakers, one-click Global Panic Stop, and local credential encryption. |
+| **Layered Proxy & Guardrails** | Use **exclusive pool assignments** or **manual two-hop proxies**, 5D exit checkups, Safari TLS profiling, persisted cascade circuit breakers, one-click Global Panic Stop, and local credential encryption. |
 | **Bilingual Liquid Glass UI** | Full English / Simplified Chinese dashboard with 3 glass tiers (`Clear` / `Frosted` / `Solid`), native percentage desktop scaling (`Auto / 65% / 75% / 85% / 100%`—no manual browser zoom needed), and in-panel update checks. |
 
 ```mermaid
 flowchart LR
   User["Web Dashboard / Your App"] --> API["iCloud Mail Server"]
-  API --> Apple["Apple Accounts & Family\n(Per-account / Global fallback proxy)"]
+  API --> Apple["Apple Accounts & Family\n(Dedicated proxy / Explicit direct connection)"]
   API -.->|Optional| Helper["Virtual Device Sidecar\n(Auto-approval · Full-speed creation)"]
   API --> DB[("PostgreSQL Database\n& Local Mail Archive")]
 ```
@@ -122,10 +122,12 @@ docker compose -f compose.yaml -f compose.sidecar.yaml up -d --wait
 
 ## Proxy Routing & Formats
 
-Outbound Apple traffic follows a clear two-tier precedence, ensuring proxied accounts never leak the host server IP while leaving direct accounts unblocked by default:
+Import proxies into the **Proxy Pool** before creating accounts. Single creation, bulk import and device onboarding allocate a separate proxy to each account by default. Account settings also accept a manual proxy with an optional upstream. Select **No proxy** to connect directly. Strict isolation can still restrict direct connections.
 
-1. **Per-Account Proxy** (highest priority): Dedicated exit proxy plus optional upstream relay (2-hop chaining), with automatic 5D exit checkups (IP, region, timezone, ASN, IP type).
-2. **Global Fallback Proxy** (optional): Hot-configurable in **Security → Anti-Ban Guard** (Global Default Fallback Proxy card) or via `ICLOUD_API_DEFAULT_PROXY_URL` in `.env` for accounts without a dedicated proxy.
+- Each import checks connectivity, exit IP and country or region before releasing the batch for assignment. Allocation prefers an exact country match, then the account region (mainland China or global), then other locations. Reachable proxies with unknown locations come last. Imports leave existing assignments in place.
+- Creation stops when no spare is available. Failed reassignments preserve the previous route. Pending and direct accounts bypass the global fallback.
+- Upgrades honor saved opt-outs and assign proxies to accounts without settings. For duplicate bindings, an indexed binding takes priority, then the lowest account ID. Other accounts stay paused until assigned. Assignments retry after imports, full pool checks and every minute.
+- A slot is identified by protocol, gateway and username. Allocation skips known exit IPs in use by other accounts. Providers may share or rotate public IPs. Use **Check all** to verify exits. Account details display the last observation.
 
 Supported endpoint formats (defaults to `http` when scheme is omitted):
 

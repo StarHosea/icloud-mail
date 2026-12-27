@@ -537,6 +537,12 @@ func deviceIdentifier(raw string) (string, error) {
 }
 
 func (s *Service) accountProxy(account domain.Account) (netproxy.Config, error) {
+	if account.Proxy.AwaitingProxy() {
+		return netproxy.Config{}, ErrDedicatedProxyRequired
+	}
+	if account.Proxy.Direct() {
+		return netproxy.Config{}, nil
+	}
 	if account.Proxy == nil || !account.Proxy.Enabled {
 		return netproxy.DefaultEgress(), nil
 	}
@@ -965,7 +971,7 @@ func (s *Service) EvictDefaultEgressTransports(ctx context.Context) {
 			if accounts, err := lister.ListAccounts(evictCtx); err == nil {
 				hasList = true
 				for _, acc := range accounts {
-					if acc.Proxy == nil || !acc.Proxy.Enabled {
+					if acc.Proxy == nil || (!acc.Proxy.Enabled && !acc.Proxy.AwaitingProxy() && !acc.Proxy.Direct()) {
 						noDedicatedProxy[acc.ID] = true
 					}
 				}

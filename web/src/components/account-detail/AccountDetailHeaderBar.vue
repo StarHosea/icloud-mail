@@ -46,6 +46,23 @@
             {{ egressBadge.label }}
           </span>
         </div>
+        <div v-if="account.proxy" class="account-proxy">
+          <el-tag size="small" :type="account.proxy.pending ? 'warning' : account.proxy.enabled ? 'success' : 'info'">
+            {{ account.proxy.pending ? tt("代理待分配", "Awaiting proxy") : !account.proxy.enabled ? tt("不使用代理", "No proxy") :
+              account.proxy.poolId ? tt("代理池 #{id}", "Pool #{id}", { id: account.proxy.poolId }) : tt("手动代理", "Manual proxy") }}
+          </el-tag>
+          <template v-if="account.proxy.enabled">
+            <span :title="account.proxy.exitCheckedAt ? formatTime(account.proxy.exitCheckedAt) : ''">
+              {{ tt("出口 IP", "Exit IP") }} · {{ account.proxy.exitCountry }} {{ account.proxy.exitIp || tt("待检测", "Not checked") }}
+            </span>
+            <span v-if="account.proxy.endpointMasked">{{ account.proxy.endpointMasked }}</span>
+          </template>
+          <span v-else-if="account.proxy.pending">{{ tt("已暂停连接，请导入或手动设置代理。", "Connections paused. Import or configure a proxy.") }}</span>
+          <el-button link type="primary" size="small" :disabled="manualAliasLoading"
+            @click="router.push({ name: 'account-edit', params: { id: account.id }, query: { focus: 'proxy' } })">
+            {{ tt("代理设置", "Proxy settings") }}
+          </el-button>
+        </div>
         <p v-if="subtitleText" class="account-detail-header__subtitle">
           {{ subtitleText }}
         </p>
@@ -197,7 +214,7 @@ const regionBadgeLabel = computed(() => {
 });
 
 const egressBadge = computed(() => {
-  if (props.isCustomMailbox) return null;
+  if (props.isCustomMailbox || !props.account?.proxy?.enabled) return null;
   const p = props.account?.egressProfile || null;
   if (!p) return null;
   const country = p.countryCode || p.exitIp || "-";
@@ -303,6 +320,16 @@ function navigatePortal(canonicalPath, fallbackName, query) {
   overflow-wrap: anywhere;
 }
 
+.account-proxy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .account-detail-header__subtitle {
   margin: 0;
   font-size: 12px;

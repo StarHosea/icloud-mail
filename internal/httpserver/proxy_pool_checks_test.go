@@ -30,7 +30,7 @@ func TestManualPoolCheckCoalescesAndReports(t *testing.T) {
 	<-q.trigger()
 	q.begin(50)
 	for i := range 50 {
-		wg.Go(func() { q.record([]int{0, 0, 1, 2, -1}[i%5], i%5 == 0) })
+		wg.Go(func() { q.record([]int{0, 0, 1, 2, -1}[i%5], i%5 == 0, i%5 == 0) })
 	}
 	wg.Wait()
 	q.finish(false)
@@ -52,5 +52,30 @@ func TestManualPoolCheckHonorsProtection(t *testing.T) {
 	policy := adminResourceRoutePolicy(http.MethodPost, "/admin/api/v1/system/proxy-pool/check")
 	if !policy.global || len(policy.permissions) != 1 || policy.permissions[0] != adminPermissionManageAccount {
 		t.Fatal("manual check needs global proxy management")
+	}
+}
+
+func TestImportDuringPoolCheckRunsAfterwards(t *testing.T) {
+	var q proxyPoolChecks
+	q.request()
+	<-q.trigger()
+	q.begin(1)
+	for range 3 {
+		if state, started := q.enqueue(true); started || state.ImportOnly {
+			t.Fatal("import replaced the running check")
+		}
+	}
+	q.finish(false)
+	if state := q.snapshot(); !state.ImportOnly || !state.Queued || len(q.trigger()) != 1 {
+		t.Fatalf("missing follow-up check: %+v", state)
+	}
+	<-q.trigger()
+	q.begin(3)
+	q.record(0, true, true)
+	q.record(0, true, false)
+	q.record(1, false, false)
+	q.finish(false)
+	if state := q.snapshot(); state.Running || state.NoCountry != 1 || state.NoIP != 0 || state.Online != 2 || state.Failed != 1 || len(q.trigger()) != 0 {
+		t.Fatalf("incorrect import summary: %+v", state)
 	}
 }

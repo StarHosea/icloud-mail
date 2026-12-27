@@ -127,6 +127,7 @@ func Run(cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	db.ConfigureProxyMarket(service.ProxyMarket)
 	web.SetAppleFamilyService(service)
 	web.SetHMESyncService(hme)
 	web.SetAccountLocker(locker.WithAccountLock)

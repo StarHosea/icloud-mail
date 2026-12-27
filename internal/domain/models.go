@@ -186,12 +186,22 @@ func (a Account) LoginID() string {
 // AccountProxyConfig contains encrypted proxy endpoints for one primary account.
 // An empty endpoint may be retained while the feature is disabled.
 type AccountProxyConfig struct {
-	PoolMode           string `json:"-"` // Create-only allocation request, never persisted.
+	PoolMode           string `json:"-"` // Allocation request or a missing assignment on a stored account.
 	AccountID          int64  `json:"-"`
 	Enabled            bool
 	EndpointCiphertext string
 	UpstreamCiphertext string
 	Revision           int64
+}
+
+// A missing config row needs an assignment. Only a saved, disabled config
+// requests a direct connection. Nil is reserved for unscoped clients.
+func (p *AccountProxyConfig) AwaitingProxy() bool {
+	return p != nil && p.PoolMode != ""
+}
+
+func (p *AccountProxyConfig) Direct() bool {
+	return p != nil && !p.Enabled && p.Revision > 0 && !p.AwaitingProxy()
 }
 
 // AppleWebSession stores the encrypted Apple web session associated with an

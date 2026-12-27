@@ -73,7 +73,7 @@ func sameProxyGeoConfig(a, b netproxy.Config) bool {
 }
 
 func (s *Service) proxyGeoPersistenceRevision(account domain.Account, proxy netproxy.Config) (string, bool) {
-	if account.ID <= 0 {
+	if account.ID <= 0 || account.Proxy.Direct() || account.Proxy.AwaitingProxy() {
 		return "", false
 	}
 	if strings.TrimSpace(proxy.Endpoint) == "" {
@@ -187,7 +187,7 @@ func (s *Service) probeClaimedProxyEgress(parent context.Context, accountID int6
 }
 
 func proxyGeoEligible(account domain.Account) bool {
-	return account.Enabled && ((account.Proxy != nil && account.Proxy.Enabled) || strings.TrimSpace(netproxy.DefaultEgress().Endpoint) != "")
+	return account.Enabled && !account.Proxy.Direct() && !account.Proxy.AwaitingProxy() && ((account.Proxy != nil && account.Proxy.Enabled) || strings.TrimSpace(netproxy.DefaultEgress().Endpoint) != "")
 }
 
 type backgroundProxyGeoProbeKey struct{}
@@ -476,6 +476,9 @@ func (s *Service) DeleteAccountProxyEgressProfile(ctx context.Context, accountID
 
 // isProxyEgressProfileCurrent 判断已持久化画像是否仍匹配账号当前的有效出口配置（防草稿/旧代理残留）。
 func (s *Service) isProxyEgressProfileCurrent(account domain.Account, profile domain.ProxyEgressProfile) bool {
+	if account.Proxy.AwaitingProxy() || account.Proxy.Direct() {
+		return false
+	}
 	fp := strings.TrimSpace(profile.RouteFingerprint)
 	accountProxyEnabled := account.Proxy != nil && account.Proxy.Enabled && strings.TrimSpace(account.Proxy.EndpointCiphertext) != ""
 	defaultEgress := netproxy.DefaultEgress()

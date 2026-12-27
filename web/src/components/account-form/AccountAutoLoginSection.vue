@@ -28,7 +28,21 @@
       <el-button :icon="Refresh" @click="emit('reload')">{{ tt("重新读取保活配置", "Reload Keepalive Settings") }}</el-button>
     </div>
 
-    <template v-else-if="autoLoginReady && form.autoLoginEnabled">
+    <div v-else-if="autoLoginReady" class="auto-login-fields">
+      <el-form-item :label="tt('Apple 账户区域', 'Account Region')" prop="autoLoginRegion" required>
+        <el-select
+          v-model="form.autoLoginRegion"
+          :placeholder="tt('请选择账户区域', 'Select region')"
+          class="full-width-select"
+        >
+          <el-option :label="tt('全球 / 自动识别', 'Global / Auto-detect')" value="global" />
+          <el-option :label="tt('中国大陆', 'Mainland China (21Vianet)')" value="cn" />
+        </el-select>
+        <p class="field-help">{{ tt("尚未识别账号所属国家或地区时，代理池按此区域优先匹配。", "Until the account’s country or region is known, the proxy pool prefers this region.") }}</p>
+      </el-form-item>
+    </div>
+
+    <template v-if="autoLoginReady && !autoLoginLoading && !autoLoginLoadError && form.autoLoginEnabled">
       <div class="auto-login-fields">
         <el-form-item
           class="form-span"
@@ -59,17 +73,6 @@
         </summary>
 
         <div class="auto-login-fields auto-login-fields--advanced">
-          <el-form-item :label="tt('Apple 账户区域', 'Account Region')" prop="autoLoginRegion" required>
-            <el-select
-              v-model="form.autoLoginRegion"
-              :placeholder="tt('请选择账户区域', 'Select region')"
-              class="full-width-select"
-            >
-              <el-option :label="tt('全球 / 自动识别', 'Global / Auto-detect')" value="global" />
-              <el-option :label="tt('中国大陆', 'Mainland China (21Vianet)')" value="cn" />
-            </el-select>
-          </el-form-item>
-
           <el-form-item :label="tt('双重验证接码来源', '2FA Code Source')">
             <el-select v-model="form.autoLoginCodeSource" class="full-width-select">
               <el-option :label="tt('本机受信任设备优先（推荐）', 'Local Trusted Device (Recommended)')" value="trusted_device_local" />

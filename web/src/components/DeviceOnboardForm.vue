@@ -140,7 +140,7 @@
           <summary class="onboard-advanced__summary">
             {{ tt("高级选项 · 虚拟 Mac 机型与区域", "Advanced · Virtual Mac Model & Region") }}
             <span class="onboard-advanced__badge">
-              {{ devicePresetMode === 'auto' ? `${tt("自动", "Auto")} · ${randomPreview?.displayName || currentPreset?.displayLabel || "Intel Mac"}` : (currentPreset?.displayLabel || devicePresetId) }} · {{ region === "cn" ? tt("中国大陆", "Mainland China") : tt("自动区域", "Auto Region") }}{{ proxyEnabled ? tt(" · 已启代理", " · Proxy On") : "" }}
+              {{ devicePresetMode === 'auto' ? `${tt("自动", "Auto")} · ${randomPreview?.displayName || currentPreset?.displayLabel || "Intel Mac"}` : (currentPreset?.displayLabel || devicePresetId) }} · {{ region === "cn" ? tt("中国大陆", "Mainland China") : tt("自动区域", "Auto Region") }}{{ proxyEnabled ? tt(" · 手动代理", " · Manual proxy") : proxyForm.proxyMode === "direct" ? tt(" · 不使用代理", " · No proxy") : tt(" · 代理池自动分配", " · Auto-assign") }}
             </span>
           </summary>
 
@@ -318,6 +318,7 @@ import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import AppleTwoFactorVerifyFields from "./AppleTwoFactorVerifyFields.vue";
 import RequestAlert from "./RequestAlert.vue";
+import { accountProxyPayload } from "../utils/accountProxy.js";
 import AccountProxySection from "./account-form/AccountProxySection.vue";
 import { useAccountProxyTest } from "../composables/useAccountProxyTest.js";
 import {
@@ -376,8 +377,8 @@ const name = ref("");
 const deviceName = ref("");
 const region = ref("global");
 const enableAutoLogin = ref(true);
-const proxyForm = reactive({ proxyMode: "prefer", proxyEnabled: false, proxyEndpoint: "", proxyUpstream: "", clearProxyUpstream: false });
-const { proxyEnabled, proxyEndpoint, proxyUpstream } = toRefs(proxyForm);
+const proxyForm = reactive({ proxyMode: "auto", proxyEnabled: false, proxyEndpoint: "", proxyUpstream: "", clearProxyUpstream: false });
+const { proxyEnabled, proxyEndpoint } = toRefs(proxyForm);
 const { proxyTesting, proxyTestResult, testProxy } = useAccountProxyTest({
   form: proxyForm,
   getContextKey: () => stage.value,
@@ -626,13 +627,7 @@ async function startOnboard() {
       enable_auto_login: enableAutoLogin.value,
       account_role: accountRole.value,
     };
-    if (proxyForm.proxyMode === "default") {
-      payload.proxy = { enabled: false };
-    } else if (["prefer", "auto"].includes(proxyForm.proxyMode)) {
-      payload.proxy = { pool_mode: proxyForm.proxyMode };
-    } else if (proxyEnabled.value) {
-      payload.proxy = { enabled: true, endpoint: proxyEndpoint.value.trim(), upstream: proxyUpstream.value.trim() };
-    }
+    payload.proxy = accountProxyPayload(proxyForm);
     const res = await onboardAppleDeviceAccount(payload, props.csrfToken);
     if (unmounted) return;
     password.value = "";

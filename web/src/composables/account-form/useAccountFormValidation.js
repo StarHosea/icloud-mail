@@ -30,7 +30,7 @@ export function createInitialAccountFormState(initialRole = "primary") {
     imapPort: DEFAULT_IMAP_PORT,
     imapUsername: "",
     imapPassword: "",
-    proxyMode: "prefer",
+    proxyMode: "auto",
     proxyEnabled: false,
     proxyEndpoint: "",
     proxyUpstream: "",
@@ -61,12 +61,14 @@ export function applyLoadedAccountToForm(account, form, proxy) {
     imapUsername: account.imapUsername,
     imapPassword: "",
     enabled: account.enabled,
+    proxyMode: account.proxy.pending ? "auto" : account.proxy.enabled ? "manual" : "direct",
     proxyEnabled: account.proxy.enabled,
     proxyEndpoint: "",
     proxyUpstream: "",
     clearProxyUpstream: false,
   });
   Object.assign(proxy, {
+    pending: account.proxy.pending,
     enabled: account.proxy.enabled,
     poolId: account.proxy.poolId || null,
     exitIp: account.proxy.exitIp || "",

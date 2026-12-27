@@ -137,16 +137,12 @@ func (s *Store) createAccountTx(ctx context.Context, tx *sql.Tx, account domain.
 			return 0, err
 		}
 	}
-	// Explicit manual settings win. Omitted settings prefer an available
-	// pool slot while preserving legacy behavior on installations without a pool.
-	if (account.Proxy != nil && account.Proxy.PoolMode != "") || (account.Proxy == nil && s.rowCipher != nil) {
-		if err := s.allocateProxyTx(ctx, tx, id, 0, account.Proxy == nil || account.Proxy.PoolMode == "prefer"); err != nil {
+	if account.Proxy == nil || account.Proxy.AwaitingProxy() {
+		if err := s.allocateProxyTx(ctx, tx, id, 0); err != nil {
 			return 0, err
 		}
-	} else if account.Proxy != nil {
-		if err := s.saveAccountProxyConfigTx(ctx, tx, id, *account.Proxy); err != nil {
-			return 0, err
-		}
+	} else if err := s.saveAccountProxyConfigTx(ctx, tx, id, *account.Proxy); err != nil {
+		return 0, err
 	}
 	if receiveMode == domain.ReceiveModeNative {
 		if _, err := s.txExecContext(ctx, tx, `UPDATE accounts SET receiver_migrated=TRUE WHERE id=?`, id); err != nil {
@@ -358,7 +354,11 @@ func (s *Store) updateAccountWithReceiver(ctx context.Context, account domain.Ac
 			return domain.Account{}, err
 		}
 	}
-	if account.Proxy != nil {
+	if account.Proxy.AwaitingProxy() {
+		if err := s.allocateProxyTx(ctx, tx, account.ID, 0); err != nil {
+			return domain.Account{}, err
+		}
+	} else if account.Proxy != nil {
 		if err := s.saveAccountProxyConfigTx(ctx, tx, account.ID, *account.Proxy); err != nil {
 			return domain.Account{}, err
 		}

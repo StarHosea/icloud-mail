@@ -70,7 +70,10 @@ export function useAccountFormAuxState({
       fallbackMethod: "auto",
       channels: [],
     });
-    Object.assign(proxy, { configured: false, upstreamConfigured: false, endpointMasked: "", upstreamMasked: "" });
+    Object.assign(proxy, {
+      enabled: false, pending: false, poolId: null, exitIp: "", exitCountry: "", exitCheckedAt: null,
+      configured: false, upstreamConfigured: false, endpointMasked: "", upstreamMasked: "",
+    });
   }
 
   function deactivateAuxGates() {

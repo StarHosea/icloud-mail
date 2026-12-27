@@ -72,6 +72,7 @@ type Store struct {
 		credentialCiphertext, apiKey string,
 	) (domain.AliasCredentialMaterial, error)
 	rowCipher                  RowCipher
+	proxyMarket                func(context.Context, FamilyMarketInput, FamilyOverviewRow) (string, string)
 	mailArchiveDir             string
 	mailArchivePolicyMu        sync.Mutex
 	mailArchiveDefaults        atomic.Pointer[domain.MailArchivePolicy]

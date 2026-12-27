@@ -119,14 +119,11 @@
 
           <div class="batch-proxy-grid">
             <div class="batch-field">
-              <label class="batch-field__label">{{ t("accountsSec.batchCreate.proxyEndpointLabel") }}</label>
-              <el-input
-                v-model="defaults.proxyEndpoint"
-                clearable
-                :disabled="busy"
-                :placeholder="t('accountsSec.batchCreate.proxyEndpointPlaceholder')"
-                @input="markDryRunStale"
-              />
+              <label class="batch-field__label">{{ tt("未单独填写代理的账号", "Accounts without a proxy in their row") }}</label>
+              <el-select v-model="defaults.proxyMode" :disabled="busy" @change="markDryRunStale">
+                <el-option value="auto" :label="tt('从代理池逐个分配', 'Assign one proxy per account')" />
+                <el-option value="direct" :label="tt('不使用代理', 'No proxy')" />
+              </el-select>
             </div>
             <div class="batch-field">
               <label class="batch-field__label">{{ t("accountsSec.batchCreate.proxyUpstreamLabel") }}</label>
@@ -276,7 +273,7 @@
                   <span class="batch-meta-chip" :class="{ 'batch-meta-chip--ok': Boolean(row.password) }">
                     {{ row.password ? t("accountsSec.batchCreate.passwordSavedBadge") : t("accountsSec.batchCreate.noPasswordBadge") }}
                   </span>
-                  <span v-if="row.proxyEndpoint" class="batch-meta-chip" :title="row.proxyEndpoint">
+                  <span v-if="row.proxyEndpoint" class="batch-meta-chip">
                     {{ t("accountsSec.batchCreate.proxyBadge") }}
                   </span>
                 </div>
@@ -406,7 +403,7 @@ const props = defineProps({
 
 const emit = defineEmits(["update:modelValue", "completed"]);
 
-const { t } = useI18n();
+const { t, tt } = useI18n();
 const auth = useAuth();
 
 const defaults = reactive({
@@ -414,7 +411,7 @@ const defaults = reactive({
   enabled: true,
   receiveMode: "apple_native",
   region: "global",
-  proxyEndpoint: "",
+  proxyMode: "auto",
   proxyUpstream: "",
   autoLoginEnabled: false,
 });
@@ -446,15 +443,15 @@ const roleSegmentOptions = computed(() => [
 ]);
 
 const proxyValidationWarning = computed(() => {
-  const endpoint = String(defaults.proxyEndpoint || "").trim();
-  const upstream = String(defaults.proxyUpstream || "").trim();
-  if (endpoint && !isProxyEndpointToken(endpoint)) {
-    return t("accountsSec.batchCreate.clientErrInvalidProxy");
+  const endpoints = parsedRows.value.map(row => row.proxyEndpoint?.trim()).filter(Boolean);
+  if (new Set(endpoints).size !== endpoints.length) {
+    return tt("多个账号填写了同一代理。请为每个账号填写不同代理或留空自动分配。", "Use a different proxy per row or leave the proxy blank for automatic assignment.");
   }
+  const upstream = String(defaults.proxyUpstream || "").trim();
   if (upstream && !isProxyEndpointToken(upstream)) {
     return t("accountsSec.batchCreate.clientErrInvalidProxy");
   }
-  if (upstream && !endpoint && !parsedRows.value.some((r) => Boolean(String(r.proxyEndpoint || "").trim()))) {
+  if (upstream && !endpoints.length) {
     return t("accountsSec.batchCreate.proxyUpstreamNeedEndpoint");
   }
   return "";
@@ -489,7 +486,7 @@ function resetStateForOpen() {
   defaults.enabled = initialRole === "member" ? false : true;
   defaults.receiveMode = initialRole === "member" ? "none" : "apple_native";
   defaults.region = "global";
-  defaults.proxyEndpoint = "";
+  defaults.proxyMode = "auto";
   defaults.proxyUpstream = "";
   defaults.autoLoginEnabled = false;
   prevDefaultRole = defaults.accountRole;
@@ -801,7 +798,7 @@ function buildPayloadFromRows(rows, dryRun) {
       enabled: defaults.enabled,
       receiveMode: defaults.receiveMode,
       region: defaults.region,
-      proxyEndpoint: defaults.proxyEndpoint,
+      proxyMode: defaults.proxyMode,
       proxyUpstream: defaults.proxyUpstream,
       autoLoginEnabled: defaults.autoLoginEnabled,
     },

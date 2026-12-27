@@ -10,27 +10,18 @@
         <h2 id="proxy-heading">{{ t("accountsSec.form.proxyTitle", {}, "独立出口代理") }}</h2>
         <p>{{ tt("支持 http、https、socks5；前置代理可选。", "Supports http, https, and socks5; upstream proxy is optional.") }}</p>
       </div>
-      <el-select v-if="!isEdit" v-model="form.proxyMode" style="max-width: 240px" :aria-label="tt('代理分配方式', 'Proxy assignment')" @change="form.proxyEnabled = $event === 'manual'">
-        <el-option value="prefer" :label="tt('优先使用代理池', 'Prefer proxy pool')" />
-        <el-option value="auto" :label="tt('自动选择代理 IP', 'Require a pool proxy')" />
-        <el-option value="manual" :label="tt('手动填写', 'Manual proxy')" />
-        <el-option value="default" :label="tt('使用系统默认出口', 'System default')" />
+      <el-select v-model="form.proxyMode" style="max-width: 240px" :aria-label="tt('代理分配方式', 'Proxy assignment')" @change="form.proxyEnabled = $event === 'manual'">
+        <el-option value="auto" :label="isEdit && proxy.enabled ? tt('从代理池重新分配', 'Assign another pool proxy') : tt('代理池自动分配', 'Assign from pool')" />
+        <el-option value="manual" :label="isEdit && proxy.enabled ? tt('保留或修改当前代理', 'Keep or edit current proxy') : tt('手动填写', 'Manual proxy')" />
+        <el-option value="direct" :label="tt('不使用代理', 'No proxy')" />
       </el-select>
-      <el-switch
-        v-else
-        v-model="form.proxyEnabled"
-        inline-prompt
-        :active-text="tt('开启', 'On')"
-        :inactive-text="tt('关闭', 'Off')"
-        :aria-label="t('accountsSec.form.proxyTitle', {}, '启用主号代理')"
-      />
     </div>
 
     <div v-if="isEdit" class="proxy-assignment">
       <div class="proxy-assignment__line">
         <strong>{{ tt("当前分配", "Current assignment") }}</strong>
-        <el-tag size="small" :type="proxy.poolId ? 'success' : 'info'">
-          {{ !proxy.enabled ? tt("系统默认出口", "System default") : proxy.poolId ? tt(`代理池 #${proxy.poolId}`, `Pool #${proxy.poolId}`) : tt("手动代理", "Manual proxy") }}
+        <el-tag size="small" :type="proxy.pending ? 'warning' : proxy.enabled ? 'success' : 'info'">
+          {{ proxy.pending ? tt("待分配", "Pending") : !proxy.enabled ? tt("不使用代理", "No proxy") : proxy.poolId ? tt(`代理池 #${proxy.poolId}`, `Pool #${proxy.poolId}`) : tt("手动代理", "Manual proxy") }}
         </el-tag>
         <span v-if="proxy.enabled && proxy.endpointMasked" class="proxy-egress-mono">{{ proxy.endpointMasked }}</span>
       </div>
@@ -45,9 +36,13 @@
     </div>
 
     <p v-if="!form.proxyEnabled" class="field-help" role="status">
-      <template v-if="!isEdit && form.proxyMode === 'prefer'">{{ tt("自动分配空闲代理。代理池为空时使用系统默认出口，已全部占用时暂停创建。", "Assign a free proxy. An empty pool uses the system default. A full pool stops creation.") }}</template>
-      <template v-else-if="!isEdit && form.proxyMode === 'auto'">{{ tt("只使用代理池。没有可用代理时停止创建，不会直连。", "Require an available proxy. No direct fallback.") }}</template>
-      <template v-else>{{ tt("使用系统默认代理，未配置时直连。", "Use the default proxy or connect directly if none is configured.") }}</template>
+      <template v-if="form.proxyMode === 'auto'">
+        {{ tt("优先分配与账号同国家或地区的代理，匹配不到时使用其他地区的可用代理。", "We try the account’s country or region first, then use an available proxy elsewhere.") }}
+        {{ proxy.enabled
+          ? tt("保存时换用一条空闲代理并清除前置代理。没有可用代理时保留原配置。", "Saving replaces the current route, including its upstream. If no spare is available, your settings stay unchanged.")
+          : tt("每个账号独占一条代理。没有可用代理时无法保存，请先向代理池导入代理。", "Each account needs its own proxy. Add a free proxy to the pool before saving.") }}
+      </template>
+      <template v-else>{{ tt("账号将直接连接，不使用全局默认代理。保存后释放已占用的池内代理。", "Connect directly, bypassing the global proxy. Saving releases any assigned pool proxy.") }}</template>
     </p>
 
     <template v-else>

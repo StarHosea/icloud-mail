@@ -12,6 +12,7 @@ import (
 	"icloud-api/internal/config"
 	"icloud-api/internal/domain"
 	"icloud-api/internal/netproxy"
+	"icloud-api/internal/store"
 )
 
 func TestProxyGeoPersistenceFencedByCurrentAuthenticatedConfig(t *testing.T) {
@@ -295,6 +296,15 @@ func TestDefaultEgressFallbackAndGeoPersistence(t *testing.T) {
 	svc := New(newRefinementAntiBanRepo(), nil, config.Config{NativeTimeout: 5 * time.Second}, nil)
 	defer svc.Close()
 
+	pending := domain.Account{ID: 87, Enabled: true, Proxy: &domain.AccountProxyConfig{PoolMode: "auto"}}
+	if _, err := svc.accountProxy(pending); err == nil || proxyGeoEligible(pending) {
+		t.Fatal("pending account used global fallback")
+	}
+	direct := domain.Account{ID: 86, Enabled: true, Proxy: &domain.AccountProxyConfig{Revision: 1}}
+	if route, err := svc.accountProxy(direct); err != nil || route.Endpoint != "" || proxyGeoEligible(direct) {
+		t.Fatal("explicit direct account used global fallback")
+	}
+
 	acc := domain.Account{ID: 88, Email: "fallback@icloud.com", Enabled: true}
 	got, err := svc.accountProxy(acc)
 	if err != nil {
@@ -328,5 +338,26 @@ func TestDefaultEgressFallbackAndGeoPersistence(t *testing.T) {
 	}
 	if svc.isProxyEgressProfileCurrent(acc, domain.ProxyEgressProfile{RouteFingerprint: "direct"}) {
 		t.Fatal("direct profile should be stale when DefaultEgress is active")
+	}
+}
+
+func TestProxyMarketUsesLocalAccountEvidence(t *testing.T) {
+	s := New(newRefinementAntiBanRepo(), newRefinementCipher(t), config.Config{}, nil)
+	defer s.Close()
+	a := domain.Account{ID: 25, Email: "region@example.com", Enabled: true, MailboxType: domain.MailboxTypeICloud}
+	data := store.FamilyMarketInput{Account: a, Web: domain.AppleWebSession{AppleID: a.Email, Authenticated: true, Region: "global"}}
+	for _, tc := range []struct {
+		hint store.FamilyOverviewRow
+		want string
+	}{
+		{store.FamilyOverviewRow{PlusCountryCode: "JPN"}, "JP"},
+		{store.FamilyOverviewRow{StoreFront: "143441", PlusCountryCode: "JPN"}, "US"},
+		{store.FamilyOverviewRow{}, ""},
+	} {
+		tc.hint.LoginID = a.Email
+		country, part := s.ProxyMarket(context.Background(), data, tc.hint)
+		if country != tc.want || part != "global" {
+			t.Fatalf("got %q/%q, want %q/global", country, part, tc.want)
+		}
 	}
 }

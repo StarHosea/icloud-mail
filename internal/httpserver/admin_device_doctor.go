@@ -180,6 +180,13 @@ func (s *Server) accountDeviceDoctor(ctx context.Context, id int64, autoHeal boo
 
 	proxyDTO := adminAPIAccountProxyFromDomain(account)
 	var conflicts []string
+	egressKey := "direct"
+	if proxyDTO.Pending {
+		egressKey = "pending"
+		conflicts = append(conflicts, "账号等待分配独立代理，连接已暂停")
+	} else if proxyDTO.Enabled {
+		egressKey = "per-account-proxy"
+	}
 	if proxyDTO.Enabled && !proxyDTO.Configured {
 		conflicts = append(conflicts, "已开启独立出口代理但未保存代理地址")
 	}
@@ -429,7 +436,7 @@ func (s *Server) accountDeviceDoctor(ctx context.Context, id int64, autoHeal boo
 			"language":           language,
 			"timezone":           timezone,
 			"proxy_isolated":     proxyDTO.Enabled && proxyDTO.Configured,
-			"egress_key":         map[bool]string{true: "per-account-proxy", false: "default"}[proxyDTO.Enabled],
+			"egress_key":         egressKey,
 			"persona_consistent": len(conflicts) == 0,
 			"conflicts":          conflicts,
 		},

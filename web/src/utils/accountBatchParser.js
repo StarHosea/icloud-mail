@@ -245,7 +245,11 @@ export function buildBatchCreatePayload({
     region: normalizedDefaults.region,
     auto_login_enabled: autoLoginEnabled,
   };
-  if (sharedEndpoint) {
+  if (defaults.proxyMode === "direct") {
+    requestDefaults.proxy = { enabled: false };
+  } else if (defaults.proxyMode === "auto") {
+    requestDefaults.proxy = { pool_mode: "auto" };
+  } else if (sharedEndpoint) {
     requestDefaults.proxy = {
       enabled: true,
       endpoint: sharedEndpoint,

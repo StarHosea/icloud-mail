@@ -374,6 +374,10 @@ func run() error {
 	familyService := applefamily.New(db, cipher, cfg,
 		applefamily.NewRemoteAnisetteHeaders(cfg.AnisetteServers, cfg.NativeTimeout))
 	defer familyService.Close()
+	db.ConfigureProxyMarket(familyService.ProxyMarket)
+	if err := db.AssignMissingProxies(workerContext); err != nil {
+		return fmt.Errorf("初始化账号代理分配: %w", err)
+	}
 	fetcher.SetNativeAuthProvider(familyService)
 	mailEgressGuard := newMailEgressGuard(db, familyService, fetcher.EvictAllIdleConnections)
 	fetcher.SetEgressGuard(mailEgressGuard)

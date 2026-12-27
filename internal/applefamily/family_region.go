@@ -418,6 +418,14 @@ func extractPlusSnapshotMarketJSON(rawJSON string) (currency, countryCode, store
 	return currency, countryCode, storeFrontPrefix
 }
 
+// ProxyMarket uses the same local evidence as the account detail page. Both
+// the session reader and storefront hint come from the allocation transaction.
+func (s *Service) ProxyMarket(ctx context.Context, data store.FamilyMarketInput, hint store.FamilyOverviewRow) (string, string) {
+	id := data.Account.ID
+	market := s.resolveMarketFrom(ctx, id, &hint, marketBatch{id: data})
+	return market.CountryCode, market.Partition
+}
+
 func (s *Service) resolveAccountMarket(ctx context.Context, accountID int64, hint *store.FamilyOverviewRow) AccountMarket {
 	if s == nil {
 		return AccountMarket{}

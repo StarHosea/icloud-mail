@@ -211,6 +211,14 @@ func (f *Fetcher) accountSettings(account domain.Account, settings fetchSettings
 	if !settings.cnIMAPDirect && f.cnIMAPDirectEnabled() {
 		settings.cnIMAPDirect = true
 	}
+	if account.Proxy.AwaitingProxy() {
+		return settings, errors.New("account requires a proxy assignment")
+	}
+	if account.Proxy.Direct() {
+		settings.proxy = nil
+		settings.proxyFromDefault = false
+		return settings, nil
+	}
 	if account.Proxy == nil || !account.Proxy.Enabled {
 		if settings.cnIMAPDirect &&
 			domain.NormalizeReceiveMode(account.ReceiveMode) != domain.ReceiveModeNative &&

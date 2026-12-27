@@ -160,6 +160,13 @@ func NewClient(config Config) (*Client, error) {
 }
 
 type proxyContextKey struct{}
+type directAccountRoute struct{}
+
+// WithDirectAccount overrides both an inherited proxy and the global fallback.
+func WithDirectAccount(ctx context.Context, id int64) context.Context {
+	return context.WithValue(WithAccount(ctx, id), proxyContextKey{}, directAccountRoute{})
+}
+
 type proxyAccountContextKey struct{}
 
 // WithProxy binds Apple requests in ctx to an isolated proxy transport.
@@ -234,7 +241,8 @@ func (c *Client) requestTransport(ctx context.Context) (http.RoundTripper, error
 	config, hasProxy := ProxyConfigFromContext(ctx)
 	accountID, _ := ctx.Value(proxyAccountContextKey{}).(int64)
 	base := c.baseTransport
-	if !hasProxy && !c.customTransport {
+	_, direct := ctx.Value(proxyContextKey{}).(directAccountRoute)
+	if !hasProxy && !direct && !c.customTransport {
 		if fallback := netproxy.DefaultEgress(); strings.TrimSpace(fallback.Endpoint) != "" {
 			config = fallback
 			hasProxy = true

@@ -17,13 +17,14 @@ import (
 
 type adminAPIProxyInput struct {
 	PoolMode      string `json:"pool_mode"`
-	Enabled       bool   `json:"enabled"`
+	Enabled       *bool  `json:"enabled"`
 	Endpoint      string `json:"endpoint"`
 	Upstream      string `json:"upstream"`
 	ClearUpstream bool   `json:"clear_upstream"`
 }
 
 type adminAPIProxyDTO struct {
+	Pending            bool       `json:"pending"`
 	PoolID             int64      `json:"pool_id,omitempty"`
 	ExitIP             string     `json:"exit_ip,omitempty"`
 	ExitCountry        string     `json:"exit_country,omitempty"`
@@ -45,6 +46,7 @@ func adminAPIAccountProxyFromDomain(account domain.Account) adminAPIProxyDTO {
 		return adminAPIProxyDTO{}
 	}
 	return adminAPIProxyDTO{
+		Pending:            account.Proxy.AwaitingProxy(),
 		Enabled:            account.Proxy.Enabled,
 		Configured:         account.Proxy.EndpointCiphertext != "",
 		UpstreamConfigured: account.Proxy.UpstreamCiphertext != "",
@@ -86,14 +88,20 @@ func (s *Server) decryptAccountProxyField(accountID int64, field, ciphertext str
 }
 
 func (s *Server) prepareAccountProxy(input *adminAPIProxyInput, previous domain.Account) (*domain.AccountProxyConfig, string, error) {
-	if input == nil {
+	if input == nil || *input == (adminAPIProxyInput{}) {
+		if previous.ID == 0 || previous.Proxy.AwaitingProxy() {
+			return &domain.AccountProxyConfig{PoolMode: "auto"}, "", nil
+		}
 		return nil, "", nil
 	}
 	if input.PoolMode != "" {
-		if previous.ID != 0 || input.Enabled || input.Endpoint != "" || input.Upstream != "" || input.ClearUpstream || (input.PoolMode != "auto" && input.PoolMode != "prefer") {
-			return nil, "自动分配仅适用于新账号，不能同时设置手动代理", nil
+		if input.Enabled != nil || input.Endpoint != "" || input.Upstream != "" || input.ClearUpstream || (input.PoolMode != "auto" && input.PoolMode != "prefer") {
+			return nil, "自动分配不能同时设置手动代理或关闭代理", nil
 		}
-		return &domain.AccountProxyConfig{PoolMode: input.PoolMode}, "", nil
+		return &domain.AccountProxyConfig{PoolMode: "auto"}, "", nil
+	}
+	if input.Enabled == nil {
+		return nil, "请明确指定是否使用手动代理", nil
 	}
 	config := domain.AccountProxyConfig{}
 	if previous.Proxy != nil {
@@ -106,7 +114,8 @@ func (s *Server) prepareAccountProxy(input *adminAPIProxyInput, previous domain.
 	if accountID > 0 {
 		config.AccountID = accountID
 	}
-	config.Enabled = input.Enabled
+	config.PoolMode = ""
+	config.Enabled = *input.Enabled
 	if input.ClearUpstream && strings.TrimSpace(input.Upstream) != "" {
 		return nil, "清除前置代理时请留空前置代理输入", nil
 	}

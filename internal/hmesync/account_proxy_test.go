@@ -71,3 +71,22 @@ func TestAccountProxyForAccountUsesDefaultEgressAndPrefersDedicated(t *testing.T
 		t.Fatalf("expected dedicated proxy override, got ok=%v cfg=%+v", ok, dedicated)
 	}
 }
+
+func TestStoredProxyStatesNeverInheritDefault(t *testing.T) {
+	prev := netproxy.DefaultEgress()
+	t.Cleanup(func() { netproxy.SetDefaultEgress(prev) })
+	netproxy.SetDefaultEgress(netproxy.Config{Endpoint: "http://proxy.example.com:8080"})
+	svc := &Service{}
+	account := domain.Account{ID: 10, Proxy: &domain.AccountProxyConfig{PoolMode: "auto"}}
+	if _, err := svc.accountProxyForAccount(context.Background(), account); err == nil {
+		t.Fatal("pending account connected")
+	}
+	account.Proxy = &domain.AccountProxyConfig{Revision: 1}
+	ctx, err := svc.accountProxyForAccount(context.Background(), account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := apple.ProxyConfigFromContext(ctx); ok {
+		t.Fatal("direct account inherited fallback")
+	}
+}

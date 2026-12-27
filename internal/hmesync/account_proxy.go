@@ -34,7 +34,7 @@ func sameAccountProxy(left, right *domain.AccountProxyConfig) bool {
 	if right == nil {
 		right = &domain.AccountProxyConfig{}
 	}
-	return left.Enabled == right.Enabled && left.Revision == right.Revision &&
+	return left.PoolMode == right.PoolMode && left.Enabled == right.Enabled && left.Revision == right.Revision &&
 		left.EndpointCiphertext == right.EndpointCiphertext &&
 		left.UpstreamCiphertext == right.UpstreamCiphertext
 }
@@ -64,8 +64,11 @@ func (s *Service) accountProxyForAccount(ctx context.Context, account domain.Acc
 	}
 	requireDedicated := s.requiresDedicatedProxy(ctx)
 	if account.Proxy == nil || !account.Proxy.Enabled {
-		if requireDedicated {
+		if requireDedicated || account.Proxy.AwaitingProxy() {
 			return nil, wrapError(CodeDedicatedProxyRequired, ErrDedicatedProxyRequired, nil)
+		}
+		if account.Proxy.Direct() {
+			return apple.WithDirectAccount(ctx, account.ID), nil
 		}
 		fallback := netproxy.DefaultEgress()
 		if strings.TrimSpace(fallback.Endpoint) == "" {

@@ -26,6 +26,7 @@ const accountTrailingColumns = `
 	COALESCE(ap.endpoint_ciphertext, ''),
 	COALESCE(ap.upstream_ciphertext, ''),
 	COALESCE(ap.revision, 0),
+	COALESCE(ap.pending, TRUE),
 	COALESCE(hfs.identity_digest, ''),
 	COALESCE(hfs.known, FALSE),
 	COALESCE(hfs.refreshed_at, 0),
@@ -241,6 +242,7 @@ func escapeLikePattern(value string) string {
 type accountRowFields struct {
 	account                domain.Account
 	proxy                  domain.AccountProxyConfig
+	proxyPending           bool
 	enabled                bool
 	lastSyncedAt           sql.NullInt64
 	createdAt, updatedAt   int64
@@ -259,7 +261,7 @@ func (r *accountRowFields) destinations() []any {
 		&r.createdAt, &r.updatedAt, &r.account.AliasCount, &r.account.DisabledAliasCount,
 		&r.account.MailboxType, &r.account.EmailSuffix,
 		&r.account.MailboxConfigVersion, &r.account.MailTransportVersion,
-		&r.proxy.Enabled, &r.proxy.EndpointCiphertext, &r.proxy.UpstreamCiphertext, &r.proxy.Revision,
+		&r.proxy.Enabled, &r.proxy.EndpointCiphertext, &r.proxy.UpstreamCiphertext, &r.proxy.Revision, &r.proxyPending,
 		&r.hmeDigest, &r.hmeKnown, &r.hmeRefreshedAt,
 		&r.hmeSelectedForwardTo, &r.hmeForwardToEmailsJSON,
 	}
@@ -282,6 +284,9 @@ func (r *accountRowFields) finish(err error) (domain.Account, error) {
 	r.account.CreatedAt = timeFromTimestamp(r.createdAt)
 	r.account.UpdatedAt = timeFromTimestamp(r.updatedAt)
 	r.account.MailboxType = domain.NormalizeMailboxType(r.account.MailboxType)
+	if r.proxyPending {
+		r.proxy.PoolMode = "auto"
+	}
 	r.account.Proxy = &r.proxy
 	if r.hmeKnown && r.hmeDigest == HMEForwardingIdentityDigest(r.account) {
 		if r.hmeRefreshedAt > 0 {

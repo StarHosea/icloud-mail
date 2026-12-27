@@ -200,7 +200,7 @@ func pinSharedReceiverAccount(ctx context.Context, repo any, receiver domain.Mai
 	}
 	pinned.Proxy = nil
 	assignProxy := func(owner domain.Account) {
-		if owner.Proxy != nil && owner.Proxy.Enabled {
+		if owner.Proxy != nil {
 			proxyCopy := *owner.Proxy
 			if proxyCopy.AccountID == 0 {
 				proxyCopy.AccountID = owner.ID

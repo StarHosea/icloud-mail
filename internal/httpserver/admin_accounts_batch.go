@@ -790,9 +790,12 @@ func (s *Server) adminAPIBatchCreateAccounts(c *gin.Context) {
 			}
 			createdList, failPos, createErr := atomicCreator.CreateAccountsAtomic(ctx, readyAccounts)
 			if createErr != nil {
+				code, message := poolConflict(createErr)
 				if failPos >= 0 && failPos < len(readyIdx) {
 					origIdx := readyIdx[failPos]
 					switch {
+					case code != "":
+						results[origIdx].Status, results[origIdx].Code, results[origIdx].Message = "failed", code, message
 					case errors.Is(createErr, store.ErrAliasIdentityConflict):
 						results[origIdx].Status = duplicateStatus
 						results[origIdx].Code = "ALIAS_CONFLICT"
@@ -812,7 +815,9 @@ func (s *Server) adminAPIBatchCreateAccounts(c *gin.Context) {
 					"requested":    len(input.Items),
 					"results":      results,
 				}
-				if errors.Is(createErr, store.ErrAliasIdentityConflict) || adminAPIUniqueConstraint(createErr) {
+				if code != "" {
+					writeAdminAPIErrorDetails(c, http.StatusConflict, code, message+" 本批次未保存。", details)
+				} else if errors.Is(createErr, store.ErrAliasIdentityConflict) || adminAPIUniqueConstraint(createErr) {
 					writeAdminAPIErrorDetails(c, http.StatusConflict, "ACCOUNT_EXISTS", "批量添加存在重复账号，已中止本次提交", details)
 				} else {
 					if s.logger != nil {
@@ -849,7 +854,10 @@ func (s *Server) adminAPIBatchCreateAccounts(c *gin.Context) {
 			}
 			created, createErr := st.CreateAccount(ctx, prepared[i].account)
 			if createErr != nil {
+				code, message := poolConflict(createErr)
 				switch {
+				case code != "":
+					results[i].Status, results[i].Code, results[i].Message = "failed", code, message
 				case errors.Is(createErr, store.ErrAliasIdentityConflict):
 					results[i].Status = duplicateStatus
 					results[i].Code = "ALIAS_CONFLICT"

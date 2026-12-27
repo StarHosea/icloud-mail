@@ -78,12 +78,12 @@
 
         <details
           class="form-span legacy-settings-collapse lg-crystal-subrow"
-          :open="forceExpandAdvanced || !isEdit || isCustomMailbox || form.receiveMode === 'imap' || form.proxyEnabled"
+          :open="forceExpandAdvanced || !isEdit || isCustomMailbox || form.receiveMode === 'imap' || form.proxyEnabled || proxy.pending"
         >
           <summary class="legacy-settings-collapse__summary">
             {{ tt("高级收件方式、自定义类型与独立代理", "Mail Delivery Mode, Mailbox Type & Proxy") }}
             <span class="legacy-settings-collapse__meta">
-              {{ displayReceiveModeLabel }}{{ form.proxyEnabled ? isEdit && proxy.poolId ? tt(` · 代理池 #${proxy.poolId}`, ` · Pool #${proxy.poolId}`) : tt(" · 手动代理", " · Manual proxy") : !isEdit && form.proxyMode !== "default" ? tt(" · 代理池", " · Proxy Pool") : tt(" · 默认出口", " · Default") }}
+              {{ displayReceiveModeLabel }}{{ form.proxyEnabled ? isEdit && proxy.poolId ? tt(` · 代理池 #${proxy.poolId}`, ` · Pool #${proxy.poolId}`) : tt(" · 手动代理", " · Manual proxy") : form.proxyMode === "auto" ? tt(" · 代理池自动分配", " · Auto-assign") : tt(" · 不使用代理", " · No proxy") }}
             </span>
           </summary>
 
@@ -203,6 +203,7 @@ import RequestAlert from "../components/RequestAlert.vue";
 import AccountAutoLoginSection from "../components/account-form/AccountAutoLoginSection.vue";
 import AccountIdentityFields from "../components/account-form/AccountIdentityFields.vue";
 import AccountImapFields from "../components/account-form/AccountImapFields.vue";
+import { accountProxyPayload } from "../utils/accountProxy.js";
 import AccountProxySection from "../components/account-form/AccountProxySection.vue";
 import { useAccountFormAuxState } from "../composables/account-form/useAccountFormAuxState.js";
 import {
@@ -470,12 +471,7 @@ async function submit() {
       imap_username: form.imapUsername.trim(),
       imap_password: usesGenericIMAPPassword.value ? form.imapPassword : form.imapPassword.trim(),
       auto_login: autoLoginPayload(form),
-      proxy: !isEdit.value && ["prefer", "auto"].includes(form.proxyMode) ? { pool_mode: form.proxyMode } : !isEdit.value && form.proxyMode === "default" ? { enabled: false } : {
-        enabled: Boolean(form.proxyEnabled),
-        ...(form.proxyEndpoint.trim() ? { endpoint: form.proxyEndpoint.trim() } : {}),
-        ...(form.proxyUpstream.trim() ? { upstream: form.proxyUpstream.trim() } : {}),
-        ...(form.clearProxyUpstream ? { clear_upstream: true } : {}),
-      },
+      proxy: accountProxyPayload(form),
     };
     if (!needsIMAPCredentials.value) {
       payload.imap_host = DEFAULT_IMAP_HOST;

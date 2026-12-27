@@ -227,7 +227,7 @@ func TestPoolEnrollDirtyWritePathsTriggerDirtyAndWake(t *testing.T) {
 			int64(7), int64(0), false, "acct", "acct@icloud.com", "primary", "", "imap", "imap.mail.me.com", int64(993),
 			"acct@icloud.com", "enc-pw", true, "ok", "", timestamp(now), timestamp(now), timestamp(now),
 			int64(1), int64(0), "icloud", "", int64(1), int64(1),
-			false, "", "", int64(0), "", false, int64(0), "", "[]",
+			false, "", "", int64(1), false, "", false, int64(0), "", "[]",
 		}
 		// 29 columns matching aliasColumns.
 		aliasRow := []driver.Value{
@@ -317,6 +317,7 @@ func TestPoolEnrollDirtyWritePathsTriggerDirtyAndWake(t *testing.T) {
 		resetDirty(s, wake)
 		if _, err := s.CreateAccount(context.Background(), domain.Account{
 			Name:        "acct",
+			Proxy:       &domain.AccountProxyConfig{Enabled: false},
 			Email:       "acct@icloud.com",
 			AccountRole: domain.AccountRolePrimary,
 			ReceiveMode: domain.ReceiveModeNone,

@@ -51,6 +51,7 @@ type ProxyPoolItem struct {
 	ExitIP        string     `json:"exit_ip"`
 	Country       string     `json:"country"`
 	GeoStatus     string     `json:"geo_status"`
+	PendingCheck  bool       `json:"pending_check"`
 	ExitCheckedAt *time.Time `json:"exit_checked_at"`
 	Failures      int        `json:"failures"`
 	CheckedAt     *time.Time `json:"checked_at"`
@@ -71,8 +72,54 @@ func (s *Store) proxyPoolKey(id int64, ct string) (string, error) {
 	return e.PoolKey(), nil
 }
 
-// Index pre-pool account settings at import so an existing subscription is
-// never offered as a spare. The transaction also serializes account edits.
+// Index pre-pool settings before assigning any spares.
+func (s *Store) indexProxyKeysTx(ctx context.Context, tx *sql.Tx) error {
+	rows, err := s.txQueryContext(ctx, tx, `SELECT account_id,endpoint_ciphertext FROM account_proxy_configs WHERE enabled AND pool_key='' ORDER BY account_id`)
+	if err != nil {
+		return err
+	}
+	type legacyKey struct {
+		id  int64
+		key string
+	}
+	var keys []legacyKey
+	for rows.Next() {
+		var id int64
+		var ct string
+		if err := rows.Scan(&id, &ct); err != nil {
+			rows.Close()
+			return err
+		}
+		key, err := s.proxyPoolKey(id, ct)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		keys = append(keys, legacyKey{id, key})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, entry := range keys {
+		id, key := entry.id, entry.key
+		var busy bool
+		if err := s.txQueryRowContext(ctx, tx, `SELECT EXISTS(SELECT 1 FROM account_proxy_configs WHERE enabled AND pool_key=?)`, key).Scan(&busy); err != nil {
+			return err
+		}
+		if busy {
+			if _, err := s.txExecContext(ctx, tx, `UPDATE account_proxy_configs SET enabled=FALSE,pending=TRUE,revision=revision+1 WHERE account_id=?`, id); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err = s.txExecContext(ctx, tx, `UPDATE account_proxy_configs SET pool_key=? WHERE account_id=? AND pool_key=''`, key, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) ImportProxyPool(ctx context.Context, items []ProxyPoolInput) (int, error) {
 	if s.rowCipher == nil {
 		return 0, ErrInvalidAccountProxy
@@ -82,34 +129,6 @@ func (s *Store) ImportProxyPool(ctx context.Context, items []ProxyPoolInput) (in
 		return 0, err
 	}
 	defer tx.Rollback()
-	rows, err := s.txQueryContext(ctx, tx, `SELECT account_id,endpoint_ciphertext FROM account_proxy_configs WHERE enabled AND pool_key=''`)
-	if err != nil {
-		return 0, err
-	}
-	keys := map[int64]string{}
-	for rows.Next() {
-		var id int64
-		var ct string
-		if err := rows.Scan(&id, &ct); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		key, err := s.proxyPoolKey(id, ct)
-		if err != nil {
-			rows.Close()
-			return 0, err
-		}
-		keys[id] = key
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for id, key := range keys {
-		if _, err = s.txExecContext(ctx, tx, `UPDATE account_proxy_configs SET pool_key=? WHERE account_id=? AND pool_key=''`, key, id); err != nil {
-			return 0, err
-		}
-	}
 	count := 0
 	var encrypted []string
 	for _, item := range items {
@@ -134,6 +153,8 @@ func (s *Store) ImportProxyPool(ctx context.Context, items []ProxyPoolInput) (in
 	if err = s.ensureCiphertextKeyAllowedTx(ctx, tx, encrypted...); err != nil {
 		return 0, err
 	}
+	// The worker probes imported rows outside the write transaction. Until
+	// exit_checked_at is set these slots cannot be selected, even after restart.
 	return count, tx.Commit()
 }
 
@@ -147,7 +168,7 @@ func (s *Store) ListProxyPool(ctx context.Context) ([]ProxyPoolItem, error) {
  CASE WHEN g.probed_at IS NULL OR p.exit_checked_at>=g.probed_at THEN p.exit_ip ELSE g.exit_ip END,
  CASE WHEN g.probed_at IS NULL OR p.exit_checked_at>=g.probed_at THEN p.country_code ELSE g.country_code END,
  COALESCE(g.match_status,''),GREATEST(g.probed_at,p.exit_checked_at),
- p.failures,p.checked_at,COALESCE(r.state,b.reason,''),COALESCE(r.frozen_until,b.open_until),COALESCE(a.enabled,TRUE)
+ p.exit_checked_at IS NULL AND COALESCE(c.upstream_ciphertext,'')='',p.failures,p.checked_at,COALESCE(r.state,b.reason,''),COALESCE(r.frozen_until,b.open_until),COALESCE(a.enabled,TRUE)
  FROM proxy_pool p LEFT JOIN account_proxy_configs c ON c.enabled AND c.pool_key=p.pool_key
  LEFT JOIN accounts a ON a.id=c.account_id
  LEFT JOIN account_proxy_egress_profiles g ON g.account_id=a.id AND g.route_fingerprint=p.fingerprint
@@ -161,7 +182,7 @@ func (s *Store) ListProxyPool(ctx context.Context) ([]ProxyPoolItem, error) {
 	out := []ProxyPoolItem{}
 	for rows.Next() {
 		var p ProxyPoolItem
-		if err := rows.Scan(&p.ID, &p.Address, &p.AccountID, &p.Account, &p.Revision, &p.ExitIP, &p.Country, &p.GeoStatus, &p.ExitCheckedAt, &p.Failures, &p.CheckedAt, &p.Risk, &p.Until, &p.Enabled); err != nil {
+		if err := rows.Scan(&p.ID, &p.Address, &p.AccountID, &p.Account, &p.Revision, &p.ExitIP, &p.Country, &p.GeoStatus, &p.ExitCheckedAt, &p.PendingCheck, &p.Failures, &p.CheckedAt, &p.Risk, &p.Until, &p.Enabled); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -229,6 +250,38 @@ func (s *Store) RecordPoolProbe(ctx context.Context, id int64, ok bool) (int, er
 	return failures, err
 }
 
+// Pending imports are durable. Restarting between the import and probe
+// must not permanently strand an unchecked slot.
+func (s *Store) HasPendingProxyChecks(ctx context.Context) (bool, error) {
+	var pending bool
+	err := s.queryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM proxy_pool p WHERE p.exit_checked_at IS NULL
+ AND NOT EXISTS(SELECT 1 FROM account_proxy_configs c WHERE c.enabled AND c.pool_key=p.pool_key AND c.upstream_ciphertext<>''))`).Scan(&pending)
+	return pending, err
+}
+
+type ProxyImportProbe struct {
+	ID          int64
+	Online      bool
+	IP, Country string
+}
+
+// Publish the whole batch together. No account can claim an early fallback
+// before a slower proxy in its own country has finished probing.
+func (s *Store) CompleteProxyImport(ctx context.Context, results []ProxyImportProbe) error {
+	tx, err := s.beginAddressNamespaceTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, r := range results {
+		if _, err = s.txExecContext(ctx, tx, `UPDATE proxy_pool SET failures=CASE WHEN ? THEN 0 ELSE 1 END,
+    checked_at=NOW(),exit_checked_at=NOW(),exit_ip=?,country_code=? WHERE id=? AND exit_checked_at IS NULL`, r.Online, r.IP, r.Country, r.ID); err != nil {
+			return err
+		}
+	}
+	return s.assignMissingAndCommit(ctx, tx)
+}
+
 // Manual tests update the IP observation independently of connectivity. A
 // failed geo lookup must not count as a connection failure or trigger failover.
 func (s *Store) RecordManualPoolProbe(ctx context.Context, id int64, ok bool, ip, country string) (int, error) {
@@ -238,38 +291,67 @@ func (s *Store) RecordManualPoolProbe(ctx context.Context, id int64, ok bool, ip
 	return failures, err
 }
 
+// Use the freshest observation for an occupied proxy. Two distinct
+// subscriptions may actually lead to the same public IP.
+const occupiedExitIPs = `SELECT CASE WHEN g.probed_at IS NULL OR used.exit_checked_at >= g.probed_at
+ THEN used.exit_ip ELSE g.exit_ip END AS ip
+ FROM account_proxy_configs c
+ LEFT JOIN proxy_pool used ON used.pool_key=c.pool_key
+ LEFT JOIN account_proxy_egress_profiles g ON g.account_id=c.account_id
+ WHERE c.enabled`
+
 // Caller holds the same address namespace transaction as CreateAccount.
 // Never fall back to direct when a configured pool runs out of capacity.
-func (s *Store) allocateProxyTx(ctx context.Context, tx *sql.Tx, accountID, preferred int64, optional bool) error {
-	var id int64
-	var ct string
-	err := s.txQueryRowContext(ctx, tx, `SELECT p.id,p.endpoint_ciphertext FROM proxy_pool p
- WHERE p.failures=0 AND (?::bigint=0 OR p.id=?) AND NOT EXISTS(SELECT 1 FROM account_proxy_configs WHERE enabled AND pool_key=p.pool_key)
- AND NOT EXISTS(SELECT 1`+poolCircuit+`) ORDER BY p.checked_at DESC NULLS LAST,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED`, preferred, preferred).Scan(&id, &ct)
-	if errors.Is(err, sql.ErrNoRows) {
-		if optional {
-			var exists bool
-			if err = s.txQueryRowContext(ctx, tx, `SELECT EXISTS(SELECT 1 FROM proxy_pool)`).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				return nil
-			}
-		}
-		return ErrProxyPoolEmpty
-	}
-	if err != nil {
-		return err
-	}
+func (s *Store) allocateProxyTx(ctx context.Context, tx *sql.Tx, accountID, preferred int64) error {
 	if s.rowCipher == nil {
 		return ErrInvalidAccountProxy
 	}
-	raw, err := s.rowCipher.DecryptAccountProxyValue(id, "pool", ct)
-	if err != nil {
-		return err
+	var location ProxyLocation
+	if preferred == 0 {
+		var err error
+		location, err = s.proxyLocation(ctx, tx, accountID)
+		if err != nil {
+			return err
+		}
 	}
-	if err = netproxy.DefaultPolicy().CheckEndpoint(raw); err != nil {
-		return err
+	return s.allocateLocatedProxyTx(ctx, tx, accountID, preferred, location, false)
+}
+
+func (s *Store) allocateLocatedProxyTx(ctx context.Context, tx *sql.Tx, accountID, preferred int64, location ProxyLocation, exactOnly bool) error {
+	// Policy can tighten after import. A blocked slot must not prevent startup
+	// or make other, still-allowed slots unreachable.
+	skipped := []int64{}
+	var raw string
+	for {
+		var id int64
+		var ct string
+		err := s.txQueryRowContext(ctx, tx, `SELECT p.id,p.endpoint_ciphertext FROM proxy_pool p
+			WHERE p.failures=0 AND p.exit_checked_at IS NOT NULL AND (?::bigint=0 OR p.id=?) AND NOT (p.id=ANY(?::bigint[]))
+			AND (NOT ?::boolean OR p.country_code=?)
+			AND NOT EXISTS(SELECT 1 FROM account_proxy_configs WHERE enabled AND pool_key=p.pool_key)
+			AND NOT EXISTS(SELECT 1 FROM (`+occupiedExitIPs+`) busy WHERE p.exit_ip<>'' AND busy.ip=p.exit_ip)
+			AND NOT EXISTS(SELECT 1`+poolCircuit+`)
+			ORDER BY CASE
+              WHEN p.country_code='' THEN 3
+              WHEN p.country_code=? THEN 0
+              WHEN ?='global' AND p.country_code<>'CN' THEN 1
+              ELSE 2 END,
+              (p.exit_ip<>'') DESC,p.checked_at DESC NULLS LAST,p.id
+			LIMIT 1 FOR UPDATE OF p SKIP LOCKED`, preferred, preferred, skipped, exactOnly, location.Country, location.Country, location.Partition).Scan(&id, &ct)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrProxyPoolEmpty
+		}
+		if err != nil {
+			return err
+		}
+		raw, err = s.rowCipher.DecryptAccountProxyValue(id, "pool", ct)
+		if err != nil {
+			return err
+		}
+		if netproxy.DefaultPolicy().CheckEndpoint(raw) == nil {
+			break
+		}
+		skipped = append(skipped, id)
 	}
 	encrypted, err := s.rowCipher.EncryptAccountProxyValue(accountID, "endpoint", raw)
 	if err != nil {
@@ -327,7 +409,7 @@ func (s *Store) replacePoolProxy(ctx context.Context, old ProxyPoolItem, spare i
 	if err != nil {
 		return err
 	}
-	if err = s.allocateProxyTx(ctx, tx, old.AccountID, spare, false); err != nil {
+	if err = s.allocateProxyTx(ctx, tx, old.AccountID, spare); err != nil {
 		return err
 	}
 	if remove {
@@ -336,9 +418,6 @@ func (s *Store) replacePoolProxy(ctx context.Context, old ProxyPoolItem, spare i
 		}
 	}
 	if _, err = s.bumpAccountVersionTx(ctx, tx, old.AccountID, v); err != nil {
-		return err
-	}
-	if _, err = s.txExecContext(ctx, tx, `DELETE FROM account_proxy_egress_profiles WHERE account_id=?`, old.AccountID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

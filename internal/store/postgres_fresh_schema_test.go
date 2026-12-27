@@ -60,6 +60,8 @@ func TestPostgresFreshSchemaMigrations(t *testing.T) {
 			t.Fatalf("schema revisions after pass %d: count=%d err=%v", attempt+1, len(revisions), err)
 		}
 		if attempt == 1 {
+			exerciseExclusiveAssignments(t, s)
+			exerciseProxyRegions(t, s)
 			exerciseProxyPool(t, s)
 		}
 		if err := s.Close(); err != nil {

@@ -225,7 +225,7 @@ func (s *Server) adminAPIUpdateAccount(c *gin.Context) {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			writeAdminAPIError(c, http.StatusNotFound, "NOT_FOUND", "主号不存在")
-		case errors.Is(err, store.ErrProxyInUse):
+		case errors.Is(err, store.ErrProxyInUse), errors.Is(err, store.ErrProxyPoolEmpty):
 			writePoolConflict(c, err)
 		case errors.Is(err, store.ErrAutoLoginConfigChanged):
 			writeAdminAPIError(c, http.StatusConflict, "AUTO_LOGIN_CONFIG_CHANGED", "自动保活配置已变化，请刷新后重试")
@@ -708,6 +708,12 @@ func probeAccountProxyEgressIfEnabled(service *applefamily.Service, account doma
 }
 
 func accountProxyConfigChanged(prev, next *domain.AccountProxyConfig) bool {
+	if next == nil {
+		return false
+	}
+	if next.AwaitingProxy() || prev.AwaitingProxy() {
+		return true
+	}
 	prevEnabled := prev != nil && prev.Enabled
 	nextEnabled := next != nil && next.Enabled
 	if prevEnabled != nextEnabled {
