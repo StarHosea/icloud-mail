@@ -124,7 +124,7 @@ docker compose -f compose.yaml -f compose.sidecar.yaml up -d --wait
 
 Import proxies into the **Proxy Pool** before creating accounts. Single creation, bulk import and device onboarding allocate a separate proxy to each account by default. Account settings also accept a manual proxy with an optional upstream. Select **No proxy** to connect directly. Strict isolation can still restrict direct connections.
 
-- Each import checks connectivity, exit IP and country or region before releasing the batch for assignment. Allocation prefers an exact country match, then the account region (mainland China or global), then other locations. Reachable proxies with unknown locations come last. Imports leave existing assignments in place.
+- Each import checks connectivity, exit IP and country or region before releasing the batch for assignment. Allocation prefers an exact country match, then the account region (mainland China or global), then other locations. Reachable proxies with unknown locations come last and retry location detection every 15 minutes. Imports leave existing assignments in place.
 - Creation stops when no spare is available. Failed reassignments preserve the previous route. Pending and direct accounts bypass the global fallback.
 - Upgrades honor saved opt-outs and assign proxies to accounts without settings. For duplicate bindings, an indexed binding takes priority, then the lowest account ID. Other accounts stay paused until assigned. Assignments retry after imports, full pool checks and every minute.
 - A slot is identified by protocol, gateway and username. Allocation skips known exit IPs in use by other accounts. Providers may share or rotate public IPs. Use **Check all** to verify exits. Account details display the last observation.

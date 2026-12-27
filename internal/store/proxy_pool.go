@@ -37,27 +37,37 @@ func (s *Store) migrateProxyPoolExitIP(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// Keep an independent retry schedule for an otherwise healthy proxy whose
+// location provider did not return a country. It avoids treating the proxy as
+// unavailable while still giving the allocator a chance to improve its match.
+func (s *Store) migrateProxyPoolCountryRetry(ctx context.Context, tx *sql.Tx) error {
+	_, err := s.txExecContext(ctx, tx, `ALTER TABLE proxy_pool
+      ADD COLUMN IF NOT EXISTS country_retry_at TIMESTAMPTZ`)
+	return err
+}
+
 type ProxyPoolInput struct {
 	Endpoint    netproxy.Endpoint
 	Fingerprint string
 }
 
 type ProxyPoolItem struct {
-	ID            int64      `json:"id"`
-	Address       string     `json:"address"`
-	AccountID     int64      `json:"account_id"`
-	Account       string     `json:"account"`
-	Revision      int64      `json:"-"`
-	ExitIP        string     `json:"exit_ip"`
-	Country       string     `json:"country"`
-	GeoStatus     string     `json:"geo_status"`
-	PendingCheck  bool       `json:"pending_check"`
-	ExitCheckedAt *time.Time `json:"exit_checked_at"`
-	Failures      int        `json:"failures"`
-	CheckedAt     *time.Time `json:"checked_at"`
-	Risk          string     `json:"risk"`
-	Until         *time.Time `json:"until"`
-	Enabled       bool       `json:"-"`
+	ID              int64      `json:"id"`
+	Address         string     `json:"address"`
+	AccountID       int64      `json:"account_id"`
+	Account         string     `json:"account"`
+	Revision        int64      `json:"-"`
+	ExitIP          string     `json:"exit_ip"`
+	Country         string     `json:"country"`
+	GeoStatus       string     `json:"geo_status"`
+	PendingCheck    bool       `json:"pending_check"`
+	CountryRetryDue bool       `json:"country_retry_due"`
+	ExitCheckedAt   *time.Time `json:"exit_checked_at"`
+	Failures        int        `json:"failures"`
+	CheckedAt       *time.Time `json:"checked_at"`
+	Risk            string     `json:"risk"`
+	Until           *time.Time `json:"until"`
+	Enabled         bool       `json:"-"`
 }
 
 func (s *Store) proxyPoolKey(id int64, ct string) (string, error) {
@@ -168,7 +178,9 @@ func (s *Store) ListProxyPool(ctx context.Context) ([]ProxyPoolItem, error) {
  CASE WHEN g.probed_at IS NULL OR p.exit_checked_at>=g.probed_at THEN p.exit_ip ELSE g.exit_ip END,
  CASE WHEN g.probed_at IS NULL OR p.exit_checked_at>=g.probed_at THEN p.country_code ELSE g.country_code END,
  COALESCE(g.match_status,''),GREATEST(g.probed_at,p.exit_checked_at),
- p.exit_checked_at IS NULL AND COALESCE(c.upstream_ciphertext,'')='',p.failures,p.checked_at,COALESCE(r.state,b.reason,''),COALESCE(r.frozen_until,b.open_until),COALESCE(a.enabled,TRUE)
+ p.exit_checked_at IS NULL AND COALESCE(c.upstream_ciphertext,'')='',
+ p.country_code='' AND p.exit_checked_at IS NOT NULL AND (p.country_retry_at IS NULL OR p.country_retry_at<=NOW()),
+ p.failures,p.checked_at,COALESCE(r.state,b.reason,''),COALESCE(r.frozen_until,b.open_until),COALESCE(a.enabled,TRUE)
  FROM proxy_pool p LEFT JOIN account_proxy_configs c ON c.enabled AND c.pool_key=p.pool_key
  LEFT JOIN accounts a ON a.id=c.account_id
  LEFT JOIN account_proxy_egress_profiles g ON g.account_id=a.id AND g.route_fingerprint=p.fingerprint
@@ -182,7 +194,7 @@ func (s *Store) ListProxyPool(ctx context.Context) ([]ProxyPoolItem, error) {
 	out := []ProxyPoolItem{}
 	for rows.Next() {
 		var p ProxyPoolItem
-		if err := rows.Scan(&p.ID, &p.Address, &p.AccountID, &p.Account, &p.Revision, &p.ExitIP, &p.Country, &p.GeoStatus, &p.ExitCheckedAt, &p.PendingCheck, &p.Failures, &p.CheckedAt, &p.Risk, &p.Until, &p.Enabled); err != nil {
+		if err := rows.Scan(&p.ID, &p.Address, &p.AccountID, &p.Account, &p.Revision, &p.ExitIP, &p.Country, &p.GeoStatus, &p.ExitCheckedAt, &p.PendingCheck, &p.CountryRetryDue, &p.Failures, &p.CheckedAt, &p.Risk, &p.Until, &p.Enabled); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -259,6 +271,18 @@ func (s *Store) HasPendingProxyChecks(ctx context.Context) (bool, error) {
 	return pending, err
 }
 
+// A failed country lookup is retried after a short cooling period. This is
+// separate from import processing, so an unknown country never blocks a
+// usable proxy from being allocated as a final fallback.
+func (s *Store) HasDueProxyCountryRetries(ctx context.Context) (bool, error) {
+	var pending bool
+	err := s.queryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM proxy_pool p WHERE p.failures=0
+ AND p.exit_checked_at IS NOT NULL AND p.country_code=''
+ AND (p.country_retry_at IS NULL OR p.country_retry_at<=NOW())
+ AND NOT EXISTS(SELECT 1 FROM account_proxy_configs c WHERE c.enabled AND c.pool_key=p.pool_key AND c.upstream_ciphertext<>''))`).Scan(&pending)
+	return pending, err
+}
+
 type ProxyImportProbe struct {
 	ID          int64
 	Online      bool
@@ -275,7 +299,9 @@ func (s *Store) CompleteProxyImport(ctx context.Context, results []ProxyImportPr
 	defer tx.Rollback()
 	for _, r := range results {
 		if _, err = s.txExecContext(ctx, tx, `UPDATE proxy_pool SET failures=CASE WHEN ? THEN 0 ELSE 1 END,
-    checked_at=NOW(),exit_checked_at=NOW(),exit_ip=?,country_code=? WHERE id=? AND exit_checked_at IS NULL`, r.Online, r.IP, r.Country, r.ID); err != nil {
+    checked_at=NOW(),exit_checked_at=NOW(),exit_ip=?,country_code=?,
+    country_retry_at=CASE WHEN ? AND ?='' THEN NOW()+INTERVAL '15 minutes' ELSE NULL END
+    WHERE id=? AND exit_checked_at IS NULL`, r.Online, r.IP, r.Country, r.Online, r.Country, r.ID); err != nil {
 			return err
 		}
 	}
@@ -287,7 +313,9 @@ func (s *Store) CompleteProxyImport(ctx context.Context, results []ProxyImportPr
 func (s *Store) RecordManualPoolProbe(ctx context.Context, id int64, ok bool, ip, country string) (int, error) {
 	var failures int
 	err := s.queryRowContext(ctx, `UPDATE proxy_pool SET failures=CASE WHEN ? THEN 0 ELSE LEAST(2,failures+1) END,
-        checked_at=NOW(),exit_ip=?,country_code=?,exit_checked_at=NOW() WHERE id=? RETURNING failures`, ok, ip, country, id).Scan(&failures)
+        checked_at=NOW(),exit_ip=?,country_code=?,exit_checked_at=NOW(),
+        country_retry_at=CASE WHEN ? AND ?='' THEN NOW()+INTERVAL '15 minutes' ELSE NULL END
+        WHERE id=? RETURNING failures`, ok, ip, country, ok, country, id).Scan(&failures)
 	return failures, err
 }
 

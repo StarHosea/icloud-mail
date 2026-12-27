@@ -79,6 +79,19 @@ func exerciseProxyPool(t *testing.T, s *Store) {
 	if n, err := s.RecordManualPoolProbe(ctx, old.ID, true, "", ""); err != nil || n != 0 {
 		t.Fatal("unknown exit IP must not count as a failure")
 	}
+	if pending, err := s.HasDueProxyCountryRetries(ctx); err != nil || pending {
+		t.Fatalf("location retry scheduled too early: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE proxy_pool SET country_retry_at=NOW()-INTERVAL '1 second' WHERE id=$1`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := s.HasDueProxyCountryRetries(ctx); err != nil || !pending {
+		t.Fatalf("location retry not scheduled: %v", err)
+	}
+	refreshed, err := s.ListProxyPool(ctx)
+	if err != nil || !refreshed[0].CountryRetryDue {
+		t.Fatalf("missing due location retry: %+v %v", refreshed[0], err)
+	}
 
 	for i, item := range items {
 		if raw, err := s.PoolProbeEndpoint(ctx, item.ID); err != nil || raw != input[i].Endpoint.URL().String() {

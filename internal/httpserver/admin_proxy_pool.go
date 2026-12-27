@@ -186,13 +186,25 @@ func (s *Server) RunProxyPool(ctx context.Context) {
 			s.proxyPoolChecks.enqueue(true)
 		}
 	}
+	queueCountryRetries := func() {
+		if s.familyService == nil || s.familyService.IsPanicStopActive(ctx) {
+			return
+		}
+		if pending, err := s.store.HasDueProxyCountryRetries(ctx); err != nil {
+			s.logger.Warn("待重试代理地区读取失败")
+		} else if pending {
+			s.proxyPoolChecks.enqueueCountryRetry()
+		}
+	}
 	queuePending()
+	queueCountryRetries()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-retry.C:
 			queuePending()
+			queueCountryRetries()
 			assign()
 			continue
 		case <-wake:
@@ -209,6 +221,8 @@ func (s *Server) RunProxyPool(ctx context.Context) {
 		}
 		if s.proxyPoolChecks.snapshot().ImportOnly {
 			items = slices.DeleteFunc(items, func(p store.ProxyPoolItem) bool { return !p.PendingCheck })
+		} else if s.proxyPoolChecks.snapshot().CountryRetry {
+			items = slices.DeleteFunc(items, func(p store.ProxyPoolItem) bool { return !p.CountryRetryDue })
 		}
 		s.proxyPoolChecks.begin(len(items))
 		err = s.checkProxyPool(ctx, items)

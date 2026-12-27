@@ -152,6 +152,10 @@ const checkTitle = computed(() => {
     if (c.running) return tt("正在检测导入代理", "Checking imported proxies") + " · " + done.value + "/" + c.total;
     return tt("上次导入检测", "Last import check") + " · " + new Date(c.finished_at).toLocaleString();
   }
+  if (c.country_retry) {
+    if (c.running) return tt("正在重试识别代理国家或地区", "Retrying proxy country or region lookup") + " · " + done.value + "/" + c.total;
+    return tt("上次地区识别重试", "Last location retry") + " · " + new Date(c.finished_at).toLocaleString();
+  }
   if (c.interrupted) return tt("检测中断，请重试", "Check interrupted. Please retry.");
   if (c.running) return tt(`全池检测中 · ${done.value}/${c.total}`, `Checking all · ${done.value}/${c.total}`);
   return tt("上次全池检测", "Last full check") + " · " + new Date(c.finished_at).toLocaleString();

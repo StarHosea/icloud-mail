@@ -57,6 +57,7 @@ var orderedSchemaRevisions = []schemaRevision{
 	{"system_default_proxy_config", (*Store).migrateSystemDefaultProxyConfig},
 	{"proxy_pool", (*Store).migrateProxyPool},
 	{"proxy_pool_exit_ip", (*Store).migrateProxyPoolExitIP},
+	{"proxy_pool_country_retry", (*Store).migrateProxyPoolCountryRetry},
 	{"exclusive_account_proxies", (*Store).migrateExclusiveAccountProxies},
 }
 
