@@ -388,6 +388,20 @@ func archiveTLSRetryTimeout(host string, timeout time.Duration) time.Duration {
 	return max(timeout, min(2*timeout, 20*time.Second))
 }
 
+func archiveTLSBudgets(host string, settings fetchSettings) []time.Duration {
+	timeout := settings.timeout
+	retry := archiveTLSRetryTimeout(host, timeout)
+	if retry == 0 {
+		return []time.Duration{timeout}
+	}
+	// Try a fresh socket early on the live CN path. Preserve the total
+	// handshake budget and the longer final attempt. No IMAP login yet.
+	if settings.liveTiming != nil && timeout >= 4*time.Second {
+		return []time.Duration{timeout / 2, timeout - timeout/2, retry}
+	}
+	return []time.Duration{timeout, retry}
+}
+
 func dialArchiveTLS(ctx context.Context, address, serverName string, settings fetchSettings) (net.Conn, error) {
 	tlsConfig := &tls.Config{
 		ServerName:             serverName,
@@ -395,9 +409,9 @@ func dialArchiveTLS(ctx context.Context, address, serverName string, settings fe
 		SessionTicketsDisabled: true,
 		ClientSessionCache:     nil,
 	}
-	timeout := settings.timeout
-	retry := archiveTLSRetryTimeout(serverName, timeout)
-	for {
+	budgets := archiveTLSBudgets(serverName, settings)
+	for attempt := 0; ; attempt++ {
+		timeout := budgets[attempt]
 		if settings.pool != nil {
 			settings.pool.mu.Lock()
 			settings.pool.metrics.FreshDials++
@@ -435,10 +449,9 @@ func dialArchiveTLS(ctx context.Context, address, serverName string, settings fe
 		_ = connection.Close()
 		// A stalled CN handshake can recover on a fresh socket. Never replay
 		// credentials or switch the account's proxy, region or TLS profile.
-		if retry <= 0 || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		if attempt+1 >= len(budgets) || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
-		timeout, retry = retry, 0
 	}
 }
 

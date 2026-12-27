@@ -68,6 +68,7 @@ type liveRequest struct {
 	limit         int
 	after         *time.Time
 	otp           bool
+	recheck       bool
 	force         bool
 	validity, uid uint32
 	token         string
@@ -94,6 +95,13 @@ func (l *Live) Read(ctx context.Context, id int64, limit int, force bool) (domai
 // cache stays complete for history, other filters and raw message access.
 func (l *Live) ReadAfter(ctx context.Context, id int64, limit int, after *time.Time) (domain.LiveMailbox, error) {
 	return l.run(ctx, id, &liveRequest{limit: limit, after: after, otp: true})
+}
+
+// RefreshOTP searches unconditionally without evicting the previous generation.
+// EXISTS/EXPUNGE and disconnects still invalidate immediately.
+func (l *Live) RefreshOTP(ctx context.Context, id int64, after *time.Time) error {
+	_, err := l.run(ctx, id, &liveRequest{limit: 5, after: after, otp: true, recheck: true})
+	return err
 }
 
 func (r *liveRequest) listScope(k liveKey) liveKey {
@@ -154,7 +162,7 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 	// A cached, read-only alias snapshot needs no IMAP slot. Check ownership
 	// and the current account revision before reading, then recheck the list
 	// generation so an arrival during decoding forces a serialized refresh.
-	if id > 0 && initial.Enabled && !r.force && r.uid == 0 && l.cache.watching(initial.AccountID) {
+	if id > 0 && initial.Enabled && !r.recheck && !r.force && r.uid == 0 && l.cache.watching(initial.AccountID) {
 		a, e := l.repo.GetAccount(ctx, initial.AccountID)
 		if e != nil {
 			return out, e
@@ -205,7 +213,7 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 			l.cache.invalidate(a.ID)
 		}
 		listKey := l.cache.listKey(r.listScope(k))
-		hit := r.uid == 0 && l.cache.get(listKey, &out)
+		hit := !r.recheck && r.uid == 0 && l.cache.get(listKey, &out)
 		r.filter(&out)
 		if hit && l.cachedBodies(k, &out, r.limit) {
 			return nil
@@ -365,6 +373,10 @@ func (l *Live) liveList(c *imapclient.Client, box *imap.SelectData, k liveKey, a
 		if m, ok := previous[uid]; ok {
 			headers[uid] = m
 		} else {
+			// A recipient SEARCH is broader than verified delivery. Cache
+			// exclusions too, scoped to the identical set of aliases. The
+			// marker is published only after a complete successful FETCH.
+			headers[uid] = domain.LiveMessage{}
 			missing = append(missing, uid)
 		}
 	}
@@ -388,7 +400,7 @@ func (l *Live) liveList(c *imapclient.Client, box *imap.SelectData, k liveKey, a
 		l.cache.put(index, headers, 5*time.Minute)
 	}
 	for _, uid := range slices.Backward(uids) {
-		if m, ok := headers[uid]; ok {
+		if m, ok := headers[uid]; ok && m.UID == uid {
 			out.Messages = append(out.Messages, m)
 		}
 	}

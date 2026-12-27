@@ -17,7 +17,7 @@ func (l *Live) WatchMailbox(ctx context.Context, account domain.Account, passwor
 		return domain.ErrReceiveModeUnconfigured
 	}
 	defer l.cache.changeWatch(account.ID, false)
-	ctx = context.WithValue(WithActiveMailboxWatch(ctx), liveWatchKey{}, true)
+	ctx = context.WithValue(WithActiveMailboxWatch(ctx), liveWatchKey{}, notify)
 	return l.fetcher.WatchMailbox(ctx, account, password, func() {
 		l.cache.changeWatch(account.ID, true)
 		notify()

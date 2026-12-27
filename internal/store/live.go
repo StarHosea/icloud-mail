@@ -14,6 +14,7 @@ type LiveReader interface {
 	Recent(context.Context, int64) (domain.LiveMailbox, error)
 	Read(context.Context, int64, int, bool) (domain.LiveMailbox, error)
 	ReadAfter(context.Context, int64, int, *time.Time) (domain.LiveMailbox, error)
+	RefreshOTP(context.Context, int64, *time.Time) error
 	Raw(context.Context, int64, uint32, uint32, string) ([]byte, error)
 	Trash(context.Context, int64, uint32, uint32, string) error
 }

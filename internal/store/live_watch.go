@@ -64,7 +64,7 @@ func (s LiveWatchStore) RefreshLiveInbox(ctx context.Context, accountID int64) e
 			cutoff := s.now().Add(-s.OTPMaxAge).Add(-time.Nanosecond)
 			after = &cutoff
 		}
-		if _, err := s.Live.ReadAfter(prefetch, id, 5, after); err != nil {
+		if err := s.Live.RefreshOTP(prefetch, id, after); err != nil {
 			return err
 		}
 	}

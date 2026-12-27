@@ -56,6 +56,7 @@ func TestLiveIdleReusesConnectionAndInvalidatesLists(t *testing.T) {
 	left, right := net.Pipe()
 	defer right.Close()
 	_ = right.SetDeadline(time.Now().Add(5 * time.Second))
+	checking, resume := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer right.Close()
 		fmt.Fprint(right, "* PREAUTH [CAPABILITY IMAP4rev1 IDLE] ready\r\n")
@@ -79,16 +80,26 @@ func TestLiveIdleReusesConnectionAndInvalidatesLists(t *testing.T) {
 			case strings.HasPrefix(cmd, "EXAMINE "):
 				selects++
 				if selects == 3 || selects == 4 {
-					fmt.Fprintf(right, "* 1 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\n* OK [UIDNEXT 2] ok\r\n%s OK selected\r\n", tag)
+					fmt.Fprintf(right, "* 2 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\n* OK [UIDNEXT 3] ok\r\n%s OK selected\r\n", tag)
 					continue
 				}
 				fmt.Fprintf(right, "* 0 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\n* OK [UIDNEXT 1] ok\r\n%s OK selected\r\n", tag)
 			case strings.HasPrefix(cmd, "UID SEARCH "):
-				fmt.Fprintf(right, "* SEARCH 1\r\n%s OK searched\r\n", tag)
-			case strings.HasPrefix(cmd, "UID FETCH 1 ") && strings.Contains(cmd, "HEADER.FIELDS"):
+				if selects == 4 {
+					close(checking)
+					select {
+					case <-resume:
+					case <-ctx.Done():
+						return
+					}
+				}
+				fmt.Fprintf(right, "* SEARCH 1 2\r\n%s OK searched\r\n", tag)
+			case strings.HasPrefix(cmd, "UID FETCH 1:2 ") && strings.Contains(cmd, "HEADER.FIELDS"):
 				if selects != 3 {
 					t.Error("downloaded unchanged headers")
 				}
+				unrelated := strings.ReplaceAll(header, "alias@icloud.com", "other@icloud.com")
+				fmt.Fprintf(right, "* 2 FETCH (UID 2 RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n", len(unrelated), len(unrelated), unrelated)
 				fmt.Fprintf(right, "* 1 FETCH (UID 1 RFC822.SIZE %d BODY[HEADER] {%d}\r\n%s)\r\n%s OK headers\r\n", len(raw), len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH 1 ") && strings.Contains(cmd, "BODY.PEEK[]"):
 				fmt.Fprintf(right, "* 1 FETCH (UID 1 BODY[] {%d}\r\n%s)\r\n%s OK body\r\n", len(raw), raw, tag)
@@ -134,7 +145,20 @@ func TestLiveIdleReusesConnectionAndInvalidatesLists(t *testing.T) {
 	if err != nil || len(box.Messages) != 1 || ExtractOTP("", box.Messages[0].TextBody, "") != "123456" || f.ConnectionMetrics().ReuseHits != hits+1 {
 		t.Fatal("notification failed to refresh", err)
 	}
-	l.cache.changeWatch(repo.a.ID, true)
+	refreshed := make(chan error, 1)
+	go func() { refreshed <- l.RefreshOTP(ctx, 1, nil) }()
+	select {
+	case <-checking:
+	case <-ctx.Done():
+		t.Fatal("no background reconciliation")
+	}
+	if cached, err := l.ReadAfter(ctx, 1, 5, nil); err != nil || len(cached.Messages) != 1 {
+		t.Fatal("cache not readable during recheck", err)
+	}
+	close(resume)
+	if err := <-refreshed; err != nil {
+		t.Fatal(err)
+	}
 	if err := l.Warm(WithLiveOTP(ctx), 1); err != nil {
 		t.Fatal(err)
 	}

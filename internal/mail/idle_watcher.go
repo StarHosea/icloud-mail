@@ -53,7 +53,7 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 	if err != nil {
 		return err
 	}
-	liveWatch, _ := ctx.Value(liveWatchKey{}).(bool)
+	recheck, liveWatch := ctx.Value(liveWatchKey{}).(func())
 	if liveWatch {
 		settings.liveTiming = &liveTiming{start: time.Now(), ms: make(map[string]int64)}
 		settings.liveTiming.enter("acquire")
@@ -201,10 +201,11 @@ func (f *Fetcher) watchMailboxResolved(ctx context.Context, account domain.Accou
 			}
 			if preempted {
 				scheduleResume()
-			} else if liveWatch && notify != nil && time.Since(lastRefresh) >= activeIdleRenewInterval {
+			} else if recheck != nil && time.Since(lastRefresh) >= activeIdleRenewInterval {
 				lastRefresh = time.Now()
-				// Catch up even if the server omitted an EXISTS while IDLE was paused.
-				notify()
+				// No actual change was signalled. Keep the valid snapshot
+				// readable during a scheduled UID reconciliation.
+				recheck()
 			}
 		}
 	}
