@@ -8,7 +8,7 @@
 
 本服务把 iCloud 隐私邮箱的新邮件归档到本地，并且只向外提供两种取件能力：
 
-1. `GET /api/v1/otp`：按邮箱取码；使用示例配置时返回最新一条，未收到有效验证码时返回 `{"message":"无验证码"}`，也可配置返回验证码历史。
+1. `GET /api/v1/otp`：按邮箱取码；使用示例配置时返回最新一条，未收到有效验证码时返回 `404 OTP_NOT_FOUND`，也可配置返回验证码历史。
 2. 标准只读 IMAPS：按邮箱读取完整 MIME；正文已淘汰或不可用时返回保留原标题的占位邮件。
 
 `POST /oauth2/v2.0/token` 只为 IMAPS 的 XOAUTH2 登录签发一小时访问令牌，不构成第三种取件方式。服务签发的 API Key、IMAP 密码、client ID、refresh token 和 access token 都是本服务凭据，不是 Microsoft 凭据。
@@ -187,7 +187,7 @@ curl 'https://HOST/api/v1/otp?token=DERIVED_TOKEN'
 {"otp":"876543","time":"2026-08-11T12:00:00+08:00"}
 ```
 
-旧变量 `ICLOUD_API_OTP_RETURN_LAST_ONLY` 继续作为兼容别名，开启后同样返回最新 OTP；同时配置两个变量时，以 `ICLOUD_API_OTP_RETURN_LATEST_ONLY` 为准。最新单条模式（包括 `latest=true`）下，未匹配到验证码或最新验证码超过有效期（默认 1800 秒）时返回 HTTP 200 和 `{"message":"无验证码"}`。历史模式没有记录时仍返回 `200 []`。重复请求不会消费验证码、不会改变本地状态，也不会给上游邮件设置已读标志。迁移和轮换后 OTP URL 仍使用 `/api/v1/otp`；v2 alias 的 OTP token 保持用途隔离的 v3 公开信封版本，与 recent-mail 的 v2 信封分别签名，不能通过改写 URL 路径或信封版本互换。这里的 v3 仅指 OTP token 信封版本，不是新的 alias credential mode。原 v1 直达 token 只继续用于尚未执行全量迁移的 legacy alias 的 `/api/v1/mail/recent`。OTP 从主题、纯文本和 HTML 可读文本中提取，只接受未与字母或数字相邻的 6 位 ASCII 数字；每封邮件最多保存一个候选，升级前保存的非 6 位历史值也会在读取时忽略。
+旧变量 `ICLOUD_API_OTP_RETURN_LAST_ONLY` 继续作为兼容别名，开启后同样返回最新 OTP；同时配置两个变量时，以 `ICLOUD_API_OTP_RETURN_LATEST_ONLY` 为准。最新单条模式（包括 `latest=true`）下，未匹配到验证码或最新验证码超过有效期（默认 1800 秒）时返回 HTTP 404，`error.code` 为 `OTP_NOT_FOUND`，`error.message_zh` 为“无验证码”。历史模式没有记录时仍返回 `200 []`。重复请求不会消费验证码、不会改变本地状态，也不会给上游邮件设置已读标志。迁移和轮换后 OTP URL 仍使用 `/api/v1/otp`；v2 alias 的 OTP token 保持用途隔离的 v3 公开信封版本，与 recent-mail 的 v2 信封分别签名，不能通过改写 URL 路径或信封版本互换。这里的 v3 仅指 OTP token 信封版本，不是新的 alias credential mode。原 v1 直达 token 只继续用于尚未执行全量迁移的 legacy alias 的 `/api/v1/mail/recent`。OTP 从主题、纯文本和 HTML 可读文本中提取，只接受未与字母或数字相邻的 6 位 ASCII 数字；每封邮件最多保存一个候选，升级前保存的非 6 位历史值也会在读取时忽略。
 
 ## 旧接口兼容
 
@@ -313,7 +313,7 @@ location / {
 | `ICLOUD_API_MAIL_CONTENT_LIMIT_BYTES` | `10737418240` | 全局 MIME 内容容量 |
 | `ICLOUD_API_MAX_MESSAGE_BYTES` | `104857600` | 单封邮件硬上限，最大 100 MiB |
 | `ICLOUD_API_MAX_BODY_BYTES` | `524288` | OTP/MIME 元数据解析时的正文预算 |
-| `ICLOUD_API_OTP_RETURN_LATEST_ONLY` | `false` | 有 OTP 时只返回最新一项对象；无有效验证码时返回 `{"message":"无验证码"}` |
+| `ICLOUD_API_OTP_RETURN_LATEST_ONLY` | `false` | 有 OTP 时只返回最新一项对象；无有效验证码时返回 `404 OTP_NOT_FOUND` |
 | `ICLOUD_API_OTP_RETURN_LAST_ONLY` | `false` | 旧配置兼容别名；未设置正式变量时同样启用最新单条模式 |
 | `ICLOUD_API_PUBLIC_IMAP_ADDR` | `127.0.0.1:1993` | IMAPS 监听地址；Compose 中为 `0.0.0.0:1993` |
 | `ICLOUD_API_PUBLIC_IMAP_SERVER_NAME` | `localhost` | IMAPS TLS 名称 |

@@ -41,6 +41,7 @@ var exactZhToEnErrors = map[string]string{
 type bilingualCodeFallback struct{ zh, en string }
 
 var codeFallbackMessages = map[string]bilingualCodeFallback{
+	"OTP_NOT_FOUND":             {"无验证码", "No verification code available"},
 	"SYNC_UNAVAILABLE":          {"邮箱同步暂不可用，请稍后重试", "Mailbox sync is temporarily unavailable. Please retry shortly."},
 	"DATABASE_UNAVAILABLE":      {"数据库暂不可用", "Database temporarily unavailable. Please retry shortly."},
 	"MEMBER_PURCHASE_FORBIDDEN": {"子号仅支持个人免费或家庭共享存储；如需管理付费订阅，请先将保存角色改为主号", "Member accounts support personal free or family shared storage only; change the saved role to primary to manage paid subscriptions"},

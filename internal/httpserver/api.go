@@ -202,7 +202,7 @@ func (s *Server) writeOTPResult(c *gin.Context, records []domain.OTPRecord, late
 			return false
 		}
 		if latest {
-			c.JSON(http.StatusOK, gin.H{"message": "无验证码"})
+			s.writeAPIError(c, http.StatusNotFound, "OTP_NOT_FOUND", "无验证码")
 			return true
 		}
 	}

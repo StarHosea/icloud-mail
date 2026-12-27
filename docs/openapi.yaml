@@ -963,7 +963,7 @@ paths:
         裸对象，也就是真正最新的有效 OTP。旧变量 `ICLOUD_API_OTP_RETURN_LAST_ONLY`
         保留为兼容别名；同时设置时以正式变量为准。
         重复读取不会消费验证码，也不会修改邮件已读状态。历史模式没有记录时返回 `200 []`。
-        最新单条模式（含 `latest=true`）未匹配到验证码或最新验证码已过期时返回 `200 {"message":"无验证码"}`。
+        最新单条模式（含 `latest=true`）未匹配到验证码或最新验证码已过期时返回 `404 OTP_NOT_FOUND`。
         调用方必须二选一：使用 Bearer API Key，或传入管理端签发取码 URL 中的 OTP
         专用派生 token（含 `icm_` 单邮箱取码 token 与 `icp_` 项目共享关联取码 token）。迁移或轮换后 URL 路径仍为 `/api/v1/otp`；v2 alias 的 OTP
         token 保持用途隔离的 v3 公开信封版本，与 recent-mail 的 v2 信封分别签名。
@@ -992,7 +992,7 @@ paths:
         - {name: wait_seconds, in: query, required: false, schema: {type: integer, minimum: 0, maximum: 15, default: 0}}
       responses:
         "200":
-          description: 历史模式返回数组，最新单条模式返回有效验证码对象或无验证码提示。
+          description: 历史模式返回数组，最新单条模式返回有效验证码对象。
           headers:
             Cache-Control:
               schema:
@@ -1009,10 +1009,6 @@ paths:
                     items:
                       $ref: "#/components/schemas/OTPRecord"
                   - $ref: "#/components/schemas/OTPRecord"
-                  - type: object
-                    required: [message]
-                    properties:
-                      message: {type: string, enum: ["无验证码"]}
               examples:
                 records:
                   value:
@@ -1024,12 +1020,22 @@ paths:
                   value:
                     otp: "876543"
                     time: "2026-08-11T12:00:00+08:00"
-                noCurrentCode:
-                  value: {message: "无验证码"}
                 empty:
                   value: []
         "400": {$ref: "#/components/responses/InvalidRequest"}
         "401": {$ref: "#/components/responses/InvalidCredential"}
+        "404":
+          description: 最新单条模式没有有效验证码。
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/APIErrorEnvelope"}
+              example:
+                error:
+                  code: OTP_NOT_FOUND
+                  message: 无验证码
+                  message_zh: 无验证码
+                  message_en: No verification code available
+                  request_id: example-request-id
         "429": {$ref: "#/components/responses/RateLimited"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
