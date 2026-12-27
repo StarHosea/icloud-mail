@@ -109,6 +109,9 @@ func run() error {
 	if summary := netproxy.DefaultEgressSummary(netproxy.DefaultEgress()); summary != "" {
 		lifecycle.Info("已启用全局默认 Apple 兜底代理（单账号独立代理优先）", "default_proxy", summary)
 	}
+	if cfg.CNIMAPDirect {
+		lifecycle.Info("已启用国区 *.icloud.com.cn IMAP 直连分流（单账号独立代理仍优先）", "cn_imap_direct", true)
+	}
 	adminPath, adminPathCreated, err := secure.LoadOrCreateAdminPath(cfg.AdminPathFile, cfg.AdminPath)
 	if err != nil {
 		return fmt.Errorf("初始化管理路径: %w", err)
@@ -175,6 +178,7 @@ func run() error {
 	fetcher.MaxMessageBytes = int(cfg.MaxMessageBytes)
 	fetcher.MaxBodyBytes = int(cfg.MaxBodyBytes)
 	fetcher.AllowWeakRecipientHeaders = cfg.AllowWeakRecipientHeaders
+	fetcher.CNIMAPDirect = cfg.CNIMAPDirect
 	fetcher.ArchiveTempDir = db.MailArchiveTempDir()
 	fetcher.MaxIncrementalCandidates = 128
 
@@ -355,6 +359,7 @@ func run() error {
 		activeReceiver = syncer.NewActiveReceiver(workerContext, manager, watchMailbox)
 		defer activeReceiver.Close()
 		manager.SetAccountEvictionHook(activeReceiver.CancelAccount)
+		web.SetMailboxWatchHealth(activeReceiver.Healthy)
 		web.SetSharedMailboxReceiver(activeReceiver.SyncAlias)
 		publicIMAPService.SetAliasDemandSync(activeReceiver.SyncAlias)
 		combinedMailboxChanges := combineMailboxChanges(workerContext, db.MailboxChanges, activeReceiver.MailboxChanges)
@@ -370,26 +375,7 @@ func run() error {
 		applefamily.NewRemoteAnisetteHeaders(cfg.AnisetteServers, cfg.NativeTimeout))
 	defer familyService.Close()
 	fetcher.SetNativeAuthProvider(familyService)
-	mailEgressGuard := func(ctx context.Context, accountID int64) error {
-		// PanicStop applies globally to every outbound IMAP/mail call,
-		// including shared receivers and non-account-scoped callers (accountID < 1).
-		if familyService.IsPanicStopActive(ctx) {
-			fetcher.EvictAllIdleConnections()
-			return applefamily.ErrAntiBanPanicStop
-		}
-		if accountID < 1 {
-			return nil
-		}
-		account, err := db.GetAccount(ctx, accountID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return nil
-			}
-			return fmt.Errorf("read account for mail egress guard: %w", err)
-		}
-		// Includes the breaker check and honors an explicit admin sync.
-		return familyService.CheckAntiBanGuard(ctx, account, false)
-	}
+	mailEgressGuard := newMailEgressGuard(db, familyService, fetcher.EvictAllIdleConnections)
 	fetcher.SetEgressGuard(mailEgressGuard)
 	seenWorker.SetEgressGuard(mailEgressGuard)
 	hmeService.SetAntiBanGuard(familyService)
@@ -658,6 +644,10 @@ func (a mailSyncObserverAdapter) EvictAccountConnection(accountID int64) {
 	a.manager.EvictAccountConnection(accountID)
 }
 
+func (a mailSyncObserverAdapter) EvictAccountConnectionWithReceivers(accountID int64, receiverIDs []int64) {
+	a.manager.EvictAccountConnectionWithReceivers(accountID, receiverIDs)
+}
+
 func (adapter imapLogAdapter) Printf(format string, arguments ...any) {
 	if adapter.logger != nil {
 		adapter.logger.Warn("IMAPS 协议错误", "error", fmt.Sprintf(format, arguments...))
@@ -835,4 +825,45 @@ type startupStore interface {
 		[]byte,
 		store.MasterKeyCipherValidator,
 	) error
+}
+
+type mailEgressAccountReader interface {
+	GetAccount(context.Context, int64) (domain.Account, error)
+}
+
+type mailEgressAntiBanChecker interface {
+	IsPanicStopActive(context.Context) bool
+	CheckAntiBanGuard(context.Context, domain.Account, bool) error
+}
+
+func newMailEgressGuard(
+	accounts mailEgressAccountReader,
+	antiBan mailEgressAntiBanChecker,
+	evictIdle func(),
+) func(context.Context, int64) error {
+	return func(ctx context.Context, accountID int64) error {
+		if antiBan != nil && antiBan.IsPanicStopActive(ctx) {
+			if evictIdle != nil {
+				evictIdle()
+			}
+			return applefamily.ErrAntiBanPanicStop
+		}
+		if accountID < 1 || accounts == nil || antiBan == nil {
+			return nil
+		}
+		account, err := accounts.GetAccount(ctx, accountID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			return fmt.Errorf("read account for mail egress guard: %w", err)
+		}
+		if domain.NormalizeMailboxType(account.MailboxType) == domain.MailboxTypeCustom {
+			return nil
+		}
+		if err := antiBan.CheckAntiBanGuard(ctx, account, false); err != nil {
+			return err
+		}
+		return nil
+	}
 }

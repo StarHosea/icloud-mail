@@ -416,7 +416,46 @@ func (s *Store) DeletePoolClient(ctx context.Context, id string) error {
 }
 
 func (s *Store) ListPoolAccounts(ctx context.Context) ([]PoolAccount, error) {
-	rows, err := s.queryContext(ctx, `SELECT a.id,a.email,a.enabled,COALESCE(p.auto_enroll,FALSE),COALESCE(p.target,0),
+	rows, err := s.queryContext(ctx, `WITH unhealthy_accounts AS (
+	 SELECT DISTINCT account_id FROM account_self_heal WHERE state<>'healthy'
+	), consumed_addrs AS (
+	 SELECT address_normalized AS addr FROM pool_consumed_addresses
+	 UNION
+	 SELECT lower(trim(address)) AS addr FROM pool_leases WHERE state IN ('used','retiring','retired')
+	), active_lease_aliases AS (
+	 SELECT DISTINCT alias_id FROM pool_leases
+	 WHERE alias_id IS NOT NULL AND (state='used' OR (state='leased' AND expires_at>?))
+	), shared_aliases AS (
+	 SELECT DISTINCT alias_id FROM pool_project_aliases
+	), stats AS (
+	 SELECT
+	  al.account_id,
+	  COUNT(*) FILTER (WHERE al.enabled=TRUE AND COALESCE(al.last_sync_error,'')<>'APPLE_ALIAS_CONFIRMATION_PENDING') AS total_aliases_cnt,
+	  COUNT(*) FILTER (WHERE m.alias_id IS NOT NULL) AS in_pool_cnt,
+	  COUNT(*) FILTER (WHERE m.state='available' AND al.enabled=TRUE AND a.enabled=TRUE
+	   AND ua.account_id IS NULL AND al.credential_mode='v2' AND al.credential_version>0
+	   AND ca.addr IS NULL AND sa.alias_id IS NULL AND ala.alias_id IS NULL) AS available_cnt,
+	  COUNT(*) FILTER (WHERE m.state='used') AS used_cnt,
+	  COUNT(*) FILTER (WHERE m.state='leased') AS leased_cnt,
+	  COUNT(*) FILTER (WHERE m.state='paused') AS paused_cnt,
+	  COUNT(*) FILTER (WHERE sm.alias_id IS NOT NULL) AS suspended_cnt,
+	  COUNT(*) FILTER (WHERE m.alias_id IS NULL AND a.enabled=TRUE AND al.enabled=TRUE
+	   AND al.credential_mode='v2' AND al.credential_version>0
+	   AND COALESCE(al.last_sync_error,'')<>'APPLE_ALIAS_CONFIRMATION_PENDING'
+	   AND ca.addr IS NULL AND sa.alias_id IS NULL) AS unenrolled_eligible_cnt
+	 FROM aliases al
+	 JOIN accounts a ON a.id=al.account_id
+	 LEFT JOIN account_mailbox_settings ms ON ms.account_id=a.id
+	 LEFT JOIN pool_members m ON m.alias_id=al.id
+	 LEFT JOIN pool_suspended_members sm ON sm.alias_id=al.id
+	 LEFT JOIN unhealthy_accounts ua ON ua.account_id=a.id
+	 LEFT JOIN consumed_addrs ca ON ca.addr=lower(trim(al.address))
+	 LEFT JOIN active_lease_aliases ala ON ala.alias_id=al.id
+	 LEFT JOIN shared_aliases sa ON sa.alias_id=al.id
+	 WHERE COALESCE(ms.mailbox_type,'icloud')='icloud'
+	 GROUP BY al.account_id
+	)
+	SELECT a.id,a.email,a.enabled,COALESCE(p.auto_enroll,FALSE),COALESCE(p.target,0),
 	 COALESCE(stats.available_cnt,0),
 	 COALESCE(stats.used_cnt,0),
 	 COALESCE(stats.leased_cnt,0),
@@ -428,24 +467,7 @@ func (s *Store) ListPoolAccounts(ctx context.Context) ([]PoolAccount, error) {
 	 FROM accounts a
 	 LEFT JOIN account_mailbox_settings ms ON ms.account_id=a.id
 	 LEFT JOIN pool_accounts p ON p.account_id=a.id
-	 LEFT JOIN LATERAL (
-		SELECT
-			COUNT(*) FILTER (WHERE al.enabled=TRUE AND COALESCE(al.last_sync_error,'')<>'APPLE_ALIAS_CONFIRMATION_PENDING') AS total_aliases_cnt,
-			COUNT(*) FILTER (WHERE m.alias_id IS NOT NULL) AS in_pool_cnt,
-			COUNT(*) FILTER (WHERE m.state='available' AND `+poolClaimableAliasSQL+` AND NOT EXISTS (SELECT 1 FROM pool_leases l WHERE l.alias_id=al.id AND (l.state='used' OR (l.state='leased' AND l.expires_at>?)))) AS available_cnt,
-			COUNT(*) FILTER (WHERE m.state='used') AS used_cnt,
-			COUNT(*) FILTER (WHERE m.state='leased') AS leased_cnt,
-			COUNT(*) FILTER (WHERE m.state='paused') AS paused_cnt,
-			COUNT(*) FILTER (WHERE sm.alias_id IS NOT NULL) AS suspended_cnt,
-			COUNT(*) FILTER (WHERE m.alias_id IS NULL AND a.enabled=TRUE AND al.enabled=TRUE
-				AND al.credential_mode='v2' AND al.credential_version>0
-				AND COALESCE(al.last_sync_error,'')<>'APPLE_ALIAS_CONFIRMATION_PENDING'
-				AND `+poolUnconsumedAliasSQL+` AND `+poolUnsharedAliasSQL+`) AS unenrolled_eligible_cnt
-		FROM aliases al
-		LEFT JOIN pool_members m ON m.alias_id=al.id
-		LEFT JOIN pool_suspended_members sm ON sm.alias_id=al.id
-		WHERE al.account_id=a.id
-	 ) stats ON TRUE
+	 LEFT JOIN stats ON stats.account_id=a.id
 	 WHERE COALESCE(ms.mailbox_type,'icloud')='icloud'
 	 ORDER BY `+listOrderBy(ctx, "pool/accounts", "a.id"), timestamp(s.now()))
 	if err != nil {
@@ -471,13 +493,34 @@ func (s *Store) ListPoolAccounts(ctx context.Context) ([]PoolAccount, error) {
 // availability count that uses the same alias predicates as ClaimPool. The
 // snapshot is advisory; ClaimPool rechecks it atomically before leasing.
 func (s *Store) ListPoolClaimableAccounts(ctx context.Context) ([]PoolClaimableAccount, error) {
-	rows, err := s.queryContext(ctx, `SELECT a.id,COUNT(m.alias_id)
+	rows, err := s.queryContext(ctx, `WITH unhealthy_accounts AS (
+		SELECT DISTINCT account_id FROM account_self_heal WHERE state<>'healthy'
+	), consumed_addrs AS (
+		SELECT address_normalized AS addr FROM pool_consumed_addresses
+		UNION
+		SELECT lower(trim(address)) AS addr FROM pool_leases WHERE state IN ('used','retiring','retired')
+	), shared_aliases AS (
+		SELECT DISTINCT alias_id FROM pool_project_aliases
+	), claimable_counts AS (
+		SELECT al.account_id, COUNT(m.alias_id) AS available_cnt
+		FROM pool_members m
+		JOIN aliases al ON al.id=m.alias_id
+		JOIN accounts a ON a.id=al.account_id
+		LEFT JOIN unhealthy_accounts ua ON ua.account_id=a.id
+		LEFT JOIN consumed_addrs ca ON ca.addr=lower(trim(al.address))
+		LEFT JOIN shared_aliases sa ON sa.alias_id=al.id
+		WHERE m.state='available' AND a.enabled=TRUE AND al.enabled=TRUE
+		  AND ua.account_id IS NULL
+		  AND al.credential_mode='v2' AND al.credential_version>0
+		  AND ca.addr IS NULL AND sa.alias_id IS NULL
+		GROUP BY al.account_id
+	)
+	SELECT a.id, COALESCE(cc.available_cnt, 0)
 		FROM accounts a
 		LEFT JOIN account_mailbox_settings ms ON ms.account_id=a.id
-		LEFT JOIN aliases al ON al.account_id=a.id AND `+poolClaimableAliasSQL+`
-		LEFT JOIN pool_members m ON m.alias_id=al.id AND m.state='available'
+		LEFT JOIN claimable_counts cc ON cc.account_id=a.id
 		WHERE a.enabled=TRUE AND COALESCE(ms.mailbox_type,'icloud')='icloud'
-		GROUP BY a.id ORDER BY a.id`)
+		ORDER BY a.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -564,6 +607,7 @@ func (s *Store) SetPoolAccountAndEnroll(ctx context.Context, id int64, autoEnrol
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	s.markPoolEnrollDirty()
 	return enrolled, nil
 }
 
@@ -609,6 +653,9 @@ func (s *Store) EnsurePoolAccountAutoEnroll(ctx context.Context, accountID int64
 	if err := tx.Commit(); err != nil {
 		return false, 0, err
 	}
+	if inserted == 1 {
+		s.markPoolEnrollDirty()
+	}
 	return inserted == 1, enrolled, nil
 }
 
@@ -642,6 +689,7 @@ func (s *Store) EnrollAccountUnenrolledPoolAliases(ctx context.Context, accountI
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	s.markPoolEnrollDirty()
 	return enrolled, nil
 }
 
@@ -695,6 +743,9 @@ func (s *Store) EnableAllPoolAccountsAutoEnroll(ctx context.Context) (accountsUp
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err
+	}
+	if accountsUpdated > 0 {
+		s.markPoolEnrollDirty()
 	}
 	return accountsUpdated, aliasesEnrolled, nil
 }
@@ -771,7 +822,14 @@ func (s *Store) SetPoolMember(ctx context.Context, id int64, state string) error
 func (s *Store) ListPoolMembers(ctx context.Context, state, search string, limit, offset int) (PoolMembersPage, error) {
 	page := PoolMembersPage{PoolPage: PoolPage[PoolMember]{Items: []PoolMember{}}}
 	var totalAliases, memberCount int64
-	if err := s.queryRowContext(ctx, `SELECT
+	if err := s.queryRowContext(ctx, `WITH consumed_addrs AS (
+	 SELECT address_normalized AS addr FROM pool_consumed_addresses
+	 UNION
+	 SELECT lower(trim(address)) AS addr FROM pool_leases WHERE state IN ('used','retiring','retired')
+	), shared_aliases AS (
+	 SELECT DISTINCT alias_id FROM pool_project_aliases
+	)
+	SELECT
 	 (SELECT COUNT(*) FROM aliases),
 	 (SELECT COUNT(*) FROM pool_members),
 	 (SELECT COUNT(*) FROM pool_suspended_members),
@@ -780,29 +838,49 @@ func (s *Store) ListPoolMembers(ctx context.Context, state, search string, limit
 	  LEFT JOIN account_mailbox_settings ms ON ms.account_id=a.id
 	  LEFT JOIN pool_members m ON m.alias_id=al.id
 	  LEFT JOIN pool_suspended_members sm ON sm.alias_id=al.id
+	  LEFT JOIN consumed_addrs ca ON ca.addr=lower(trim(al.address))
+	  LEFT JOIN shared_aliases sa ON sa.alias_id=al.id
 	  WHERE m.alias_id IS NULL AND sm.alias_id IS NULL
 	    AND a.enabled=TRUE AND al.enabled=TRUE
 	    AND COALESCE(ms.mailbox_type,'icloud')='icloud'
 	    AND al.credential_mode='v2' AND al.credential_version>0
 	    AND COALESCE(al.last_sync_error,'')<>'APPLE_ALIAS_CONFIRMATION_PENDING'
-	    AND `+poolUnconsumedAliasSQL+` AND `+poolUnsharedAliasSQL+`)`).Scan(&totalAliases, &memberCount, &page.SuspendedCount, &page.UnpooledEligibleCount); err != nil {
+	    AND ca.addr IS NULL AND sa.alias_id IS NULL)`).Scan(&totalAliases, &memberCount, &page.SuspendedCount, &page.UnpooledEligibleCount); err != nil {
 		return page, err
 	}
 	page.ExcludedInactiveCount = max(totalAliases-memberCount, 0)
 	page.DisabledAliasCount = max(page.ExcludedInactiveCount-page.SuspendedCount-page.UnpooledEligibleCount, 0)
+	const memberAntiJoinCTE = `WITH unhealthy_accounts AS (
+	 SELECT DISTINCT account_id FROM account_self_heal WHERE state<>'healthy'
+	), consumed_addrs AS (
+	 SELECT address_normalized AS addr FROM pool_consumed_addresses
+	 UNION
+	 SELECT lower(trim(address)) AS addr FROM pool_leases WHERE state IN ('used','retiring','retired')
+	), shared_aliases AS (
+	 SELECT DISTINCT alias_id FROM pool_project_aliases
+	) `
+	const claimableAntiJoinSQL = `al.enabled=TRUE AND a.enabled=TRUE AND ua.account_id IS NULL AND al.credential_mode='v2' AND al.credential_version>0 AND ca.addr IS NULL AND sa.alias_id IS NULL`
 	where := ` FROM pool_members m JOIN aliases al ON al.id=m.alias_id JOIN accounts a ON a.id=al.account_id
 	 LEFT JOIN mail_groups g ON g.id=al.group_id
-	 WHERE (m.state<>'available' OR (` + poolClaimableAliasSQL + `))
-		 AND (?='' OR m.state=?)`
-	args := []any{state, state}
-	if strings.TrimSpace(search) != "" {
-		where += ` AND LOWER(al.address) LIKE ? ESCAPE '!'`
-		args = append(args, "%"+escapeLikePattern(strings.ToLower(sanitizePostgresText(search)))+"%")
+	 LEFT JOIN unhealthy_accounts ua ON ua.account_id=a.id
+	 LEFT JOIN consumed_addrs ca ON ca.addr=lower(trim(al.address))
+	 LEFT JOIN shared_aliases sa ON sa.alias_id=al.id
+	 WHERE (m.state<>'available' OR (` + claimableAntiJoinSQL + `))`
+	var args []any
+	if state != "" {
+		where += ` AND m.state=?`
+		args = append(args, state)
 	}
-	if err := s.queryRowContext(ctx, `SELECT COUNT(*)`+where, args...).Scan(&page.Total); err != nil {
+	if strings.TrimSpace(search) != "" {
+		pattern := "%" + escapeLikePattern(strings.ToLower(sanitizePostgresText(search))) + "%"
+		where += ` AND ` + inboxAliasSearchExpression("al.") + ` LIKE ? ESCAPE '!' AND LOWER(al.address) LIKE ? ESCAPE '!'`
+		args = append(args, pattern, pattern)
+	}
+	if err := s.queryRowContext(ctx, memberAntiJoinCTE+`SELECT COUNT(*)`+where, args...).Scan(&page.Total); err != nil {
 		return page, err
 	}
-	rows, err := s.queryContext(ctx, `SELECT al.id,al.account_id,al.address,COALESCE(g.name,''),m.state,(al.enabled AND a.enabled),al.enabled,(`+poolClaimableAliasSQL+`),m.updated_at`+where+` ORDER BY `+listOrderBy(ctx, "pool/members", "al.id DESC")+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	pageArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := s.queryContext(ctx, memberAntiJoinCTE+`SELECT al.id,al.account_id,al.address,COALESCE(g.name,''),m.state,(al.enabled AND a.enabled),al.enabled,(`+claimableAntiJoinSQL+`),m.updated_at`+where+` ORDER BY `+listOrderBy(ctx, "pool/members", "al.id DESC")+` LIMIT ? OFFSET ?`, pageArgs...)
 	if err != nil {
 		return page, err
 	}
@@ -942,18 +1020,30 @@ func (s *Store) listPoolLeases(ctx context.Context, clientID, state string, limi
 		return page, err
 	}
 	page.Summary = &summary
-	where := ` WHERE (?='' OR l.client_id=?) AND (?='' OR l.state=?)`
-	if !includeReleased && state == "" {
-		where += ` AND l.state IN ('leased','used','retiring')`
+	var conds []string
+	var args []any
+	if clientID != "" {
+		conds = append(conds, `l.client_id=?`)
+		args = append(args, clientID)
+	}
+	if state != "" {
+		conds = append(conds, `l.state=?`)
+		args = append(args, state)
+	} else if !includeReleased {
+		conds = append(conds, `l.state IN ('leased','used','retiring')`)
 	}
 	if !includeOrphaned {
-		where += ` AND NOT (l.state IN ('retired','released','expired') AND NOT EXISTS (SELECT 1 FROM aliases al WHERE al.id=l.alias_id))`
+		conds = append(conds, `NOT (l.state IN ('retired','released','expired') AND l.alias_id IS NULL)`)
 	}
-	args := []any{clientID, clientID, state, state}
+	where := ""
+	if len(conds) > 0 {
+		where = ` WHERE ` + strings.Join(conds, ` AND `)
+	}
 	if err := s.queryRowContext(ctx, `SELECT COUNT(*) FROM pool_leases l`+where, args...).Scan(&page.Total); err != nil {
 		return page, err
 	}
-	rows, err := s.queryContext(ctx, poolLeaseSelect+where+` ORDER BY `+listOrderBy(ctx, "pool/leases", "l.created_at DESC,l.id")+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	pageArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := s.queryContext(ctx, poolLeaseSelect+where+` ORDER BY `+listOrderBy(ctx, "pool/leases", "l.created_at DESC,l.id")+` LIMIT ? OFFSET ?`, pageArgs...)
 	if err != nil {
 		return page, err
 	}
@@ -1054,34 +1144,114 @@ func (s *Store) RefreshPool(ctx context.Context) error {
 	return err
 }
 
+const poolEnrollReconcileInterval = 10 * time.Minute
+
 func (s *Store) enrollNewPoolCandidates(ctx context.Context) error {
-	const candidates = ` FROM aliases al JOIN pool_accounts p ON p.account_id=al.account_id
+	nowNano := s.now().UTC().UnixNano()
+	dirty := s.poolEnrollDirty.Swap(false)
+	lastFull := s.poolEnrollLastFullAt.Load()
+	if !dirty && lastFull > 0 && nowNano >= lastFull && nowNano-lastFull < int64(poolEnrollReconcileInterval) {
+		return nil
+	}
+	restoreDirty := func() {
+		if dirty {
+			s.poolEnrollDirty.Store(true)
+		}
+	}
+
+	var hasAutoEnrollAccounts bool
+	if err := s.queryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM pool_accounts p
+		JOIN accounts a ON a.id = p.account_id
+		LEFT JOIN account_mailbox_settings ms ON ms.account_id = a.id
+		WHERE p.auto_enroll = TRUE
+		  AND a.enabled = TRUE
+		  AND COALESCE(ms.mailbox_type, 'icloud') = 'icloud'
+	)`).Scan(&hasAutoEnrollAccounts); err != nil {
+		restoreDirty()
+		return err
+	}
+	if !hasAutoEnrollAccounts {
+		s.poolEnrollLastFullAt.Store(nowNano)
+		return nil
+	}
+
+	const candidateCTE = `WITH eligible_accounts AS MATERIALIZED (
+		SELECT p.account_id, p.enroll_after
+		FROM pool_accounts p
+		JOIN accounts a ON a.id=p.account_id
+		LEFT JOIN account_mailbox_settings ms ON ms.account_id=a.id
+		WHERE p.auto_enroll=TRUE
+		  AND a.enabled=TRUE
+		  AND COALESCE(ms.mailbox_type,'icloud')='icloud'
+	), candidate_ids AS (
+		SELECT al.id
+		FROM eligible_accounts ea
+		JOIN aliases al ON al.account_id=ea.account_id AND al.id>ea.enroll_after
+		WHERE al.enabled=TRUE
+		  AND al.auto_enroll_eligible=TRUE
+		  AND al.credential_mode='v2'
+		  AND al.credential_version>0
+		  AND COALESCE(al.last_sync_error,'')<>'APPLE_ALIAS_CONFIRMATION_PENDING'
+		EXCEPT
+		SELECT existing.alias_id
+		FROM pool_members existing
+		WHERE existing.alias_id > COALESCE((SELECT MIN(enroll_after) FROM eligible_accounts), 0)
+	) `
+	const candidateSelect = ` FROM candidate_ids c
+	 JOIN aliases al ON al.id=c.id
+	 JOIN pool_accounts p ON p.account_id=al.account_id
 	 JOIN accounts a ON a.id=al.account_id
 	 LEFT JOIN account_mailbox_settings ms ON ms.account_id=a.id
-	 WHERE p.auto_enroll=TRUE AND al.id>p.enroll_after
-	 AND NOT EXISTS (SELECT 1 FROM pool_members existing WHERE existing.alias_id=al.id)
-	 AND al.auto_enroll_eligible=TRUE
+	 WHERE p.auto_enroll=TRUE
+	 AND a.enabled=TRUE
+	 AND al.enabled=TRUE AND al.auto_enroll_eligible=TRUE AND al.credential_mode='v2' AND al.credential_version>0
+	 AND al.id>p.enroll_after
 	 AND COALESCE(ms.mailbox_type,'icloud')='icloud'
-	 AND al.enabled=TRUE AND a.enabled=TRUE AND al.credential_mode='v2' AND al.credential_version>0
 	 AND COALESCE(al.last_sync_error,'')<>'APPLE_ALIAS_CONFIRMATION_PENDING'
 	 AND ` + poolUnconsumedAliasSQL + ` AND ` + poolUnsharedAliasSQL
 	var pending bool
-	if err := s.queryRowContext(ctx, `SELECT EXISTS(SELECT 1`+candidates+`)`).Scan(&pending); err != nil || !pending {
+	if err := s.queryRowContext(ctx, candidateCTE+`SELECT EXISTS(SELECT 1`+candidateSelect+`)`).Scan(&pending); err != nil {
+		restoreDirty()
 		return err
+	}
+	if !pending {
+		s.poolEnrollLastFullAt.Store(nowNano)
+		return nil
 	}
 	tx, err := s.poolTx(ctx)
 	if err != nil {
+		restoreDirty()
 		return err
 	}
 	defer tx.Rollback()
-	_, err = s.txExecContext(ctx, tx, `INSERT INTO pool_members(alias_id,state,updated_at)
-	 SELECT al.id,'available',?`+candidates+`
+	_, err = s.txExecContext(ctx, tx, candidateCTE+`INSERT INTO pool_members(alias_id,state,updated_at)
+	 SELECT al.id,'available',?`+candidateSelect+`
 	 ORDER BY al.id FOR SHARE OF a,p SKIP LOCKED
 	 ON CONFLICT(alias_id) DO NOTHING`, timestamp(s.now()))
 	if err != nil {
+		restoreDirty()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		restoreDirty()
+		return err
+	}
+	s.poolEnrollLastFullAt.Store(nowNano)
+	return nil
+}
+
+// NextPoolLeaseExpiry returns the earliest expiration timestamp among active
+// leased pool_leases using the pool_lease_expiry(state, expires_at) index.
+func (s *Store) NextPoolLeaseExpiry(ctx context.Context) (time.Time, bool, error) {
+	var next sql.NullInt64
+	if err := s.queryRowContext(ctx, `SELECT MIN(expires_at) FROM pool_leases WHERE state='leased'`).Scan(&next); err != nil {
+		return time.Time{}, false, err
+	}
+	if !next.Valid || next.Int64 <= 0 {
+		return time.Time{}, false, nil
+	}
+	return timeFromTimestamp(next.Int64), true, nil
 }
 
 // RefreshPoolWithStats reports busy leases deferred to the next pass.
@@ -1089,6 +1259,10 @@ func (s *Store) RefreshPoolWithStats(ctx context.Context) (int, error) {
 	if err := s.enrollNewPoolCandidates(ctx); err != nil {
 		return 0, err
 	}
+	return s.expireDuePoolLeases(ctx)
+}
+
+func (s *Store) expireDuePoolLeases(ctx context.Context) (int, error) {
 	rows, err := s.queryContext(ctx, `SELECT l.id FROM pool_leases l
 		WHERE l.state='leased' AND l.expires_at<=?
 		AND NOT EXISTS (

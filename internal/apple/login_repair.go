@@ -89,12 +89,34 @@ func loginRepairLocation(response responseData, widget string) (*url.URL, bool) 
 	if q.Get("rv") != rv {
 		return nil, false
 	}
-	for key := range q {
-		if key != "widgetKey" && key != "rv" && key != "language" && key != "v" {
+	for key, vals := range q {
+		if !isSafeRepairQueryParam(key, vals) {
 			return nil, false
 		}
 	}
 	return u, true
+}
+
+func isSafeRepairQueryParam(key string, vals []string) bool {
+	switch key {
+	case "widgetKey", "rv", "language", "locale", "v",
+		"appIdKey", "clientId", "client_id", "authVersion",
+		"state", "frame_id", "flow.id", "trace-id",
+		"isRememberMeEnabled", "domain":
+	default:
+		return false
+	}
+	for _, val := range vals {
+		if len(val) > 512 {
+			return false
+		}
+		for i := 0; i < len(val); i++ {
+			if val[i] < 0x20 || val[i] == 0x7f {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func repairCodeWasAccepted(response responseData) bool {
@@ -208,9 +230,10 @@ func loginRepairDiagnostic(response responseData, widget string) string {
 			case len(q["rv"]) != 1 || q.Get("rv") != rv:
 				location = "rv"
 			default:
-				for key := range q {
-					if key != "widgetKey" && key != "rv" && key != "language" && key != "v" {
+				for key, vals := range q {
+					if !isSafeRepairQueryParam(key, vals) {
 						location = "query_extra"
+						break
 					}
 				}
 			}
@@ -228,7 +251,12 @@ type repairBoot struct {
 	} `json:"direct"`
 }
 
-func decodeRepairBoot(body []byte, widget string) (repairBoot, bool) {
+func isAllowedRepairBootOrigin(origin, widgetHost string) bool {
+	return origin == "https://idmsa.apple.com" ||
+		(origin == "https://idmsa.apple.com.cn" && strings.HasSuffix(strings.ToLower(strings.TrimSpace(widgetHost)), ".cn"))
+}
+
+func decodeRepairBoot(body []byte, widget, widgetHost string) (repairBoot, bool) {
 	raw, ok := applerepair.ExtractBootArgsJSON(body, true)
 	if !ok {
 		return repairBoot{}, false
@@ -237,7 +265,7 @@ func decodeRepairBoot(body []byte, widget string) (repairBoot, bool) {
 	if json.Unmarshal(raw, &boot) != nil {
 		return repairBoot{}, false
 	}
-	if boot.Direct.SessionID == "" || boot.Direct.SCNT == "" || boot.Direct.Origin != "https://idmsa.apple.com" || boot.Direct.WidgetKey != widget {
+	if boot.Direct.SessionID == "" || boot.Direct.SCNT == "" || !isAllowedRepairBootOrigin(boot.Direct.Origin, widgetHost) || boot.Direct.WidgetKey != widget {
 		return repairBoot{}, false
 	}
 	return boot, true
@@ -295,7 +323,7 @@ func (c *Client) repairPhoneRequirement(ctx context.Context, auth AccountSession
 	if err != nil {
 		return auth, r, err
 	}
-	boot, ok := decodeRepairBoot(r.body, widget)
+	boot, ok := decodeRepairBoot(r.body, widget, u.Hostname())
 	if !ok {
 		return auth, r, r.operationError("decode Apple repair widget", ErrInvalidResponse, nil)
 	}

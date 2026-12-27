@@ -47,7 +47,7 @@ func (s *Store) PruneAuditLogs(ctx context.Context, retention time.Duration) err
 		NOT `+trusted+` OR EXISTS(SELECT 1 FROM audit_logs newer WHERE newer.resource_type='account' AND newer.resource_id=a.resource_id
 		AND ((newer.action='apple_device_code' AND newer.result='success') OR (newer.action='apple_aps_respond' AND newer.result IN ('allow','approve','success')) OR (newer.action='trusted_2fa' AND newer.result='success'))
 		AND (newer.created_at>a.created_at OR (newer.created_at=a.created_at AND newer.id>a.id))))
-		ORDER BY a.id LIMIT 500) DELETE FROM audit_logs WHERE id IN (SELECT id FROM batch)`, timestamp(s.now().Add(-retention)))
+		ORDER BY a.created_at ASC, a.id ASC LIMIT 500) DELETE FROM audit_logs WHERE id IN (SELECT id FROM batch)`, timestamp(s.now().Add(-retention)))
 }
 
 func (s *Store) CreateAuditLog(ctx context.Context, log domain.AuditLog) (domain.AuditLog, error) {
@@ -222,12 +222,10 @@ func auditLogWhere(filter AuditLogFilter) (string, []any) {
 		conditions = append(conditions, "action = ?")
 		args = append(args, filter.Action)
 	} else {
-		conditions = append(conditions, "action NOT IN (?, ?)")
-		args = append(args, "key_rotation_status", "key_rotation_inventory")
+		conditions = append(conditions, auditDefaultHiddenActionsPredicate)
 	}
 	if filter.ExcludePoolAPI {
-		conditions = append(conditions, "action NOT IN (?, ?)")
-		args = append(args, "pool_claim", "pool_commit")
+		conditions = append(conditions, auditPoolAPIHiddenActionsPredicate)
 	}
 	if filter.ExcludeRoutine {
 		conditions = append(conditions, "NOT ("+auditRoutinePredicate+")")
@@ -253,6 +251,11 @@ func auditLogWhere(filter AuditLogFilter) (string, []any) {
 	}
 	return " WHERE " + strings.Join(conditions, " AND "), args
 }
+
+const (
+	auditDefaultHiddenActionsPredicate = `action NOT IN ('key_rotation_status', 'key_rotation_inventory')`
+	auditPoolAPIHiddenActionsPredicate = `action NOT IN ('pool_claim', 'pool_commit')`
+)
 
 const auditRoutinePredicate = `LOWER(action) IN ('login','admin.login','auth.login','admin_login','logout','admin.logout','auth.logout','admin_logout')
 	OR LOWER(action) LIKE 'session.%' OR LOWER(action) LIKE 'probe.%'

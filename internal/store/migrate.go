@@ -512,7 +512,6 @@ var postgresSchemaV4 = []string{
 		created_at BIGINT NOT NULL,
 		updated_at BIGINT NOT NULL
 	)`,
-	`CREATE INDEX aliases_account_id_idx ON aliases(account_id)`,
 	`CREATE INDEX aliases_account_address_idx ON aliases(account_id, address, id)`,
 	`CREATE INDEX aliases_enabled_account_address_idx ON aliases(account_id, address, id) WHERE enabled`,
 	`CREATE TABLE ` + postgresLatestMessagesTable,
@@ -617,8 +616,6 @@ var postgresMigrateV6ToV7 = []string{
 		PRIMARY KEY(alias_id, message_id),
 		UNIQUE(alias_id, mailbox_uid)
 	)`,
-	`CREATE INDEX alias_messages_alias_uid_idx
-		ON alias_messages(alias_id, mailbox_uid DESC)`,
 	`CREATE INDEX alias_messages_alias_otp_idx
 		ON alias_messages(alias_id, created_at DESC, message_id DESC) WHERE otp <> ''`,
 	`INSERT INTO archived_messages(
@@ -752,8 +749,25 @@ var postgresSchemaConvergence = []string{
 	`CREATE INDEX IF NOT EXISTS aliases_imap_password_hash_idx ON aliases(imap_password_hash)`,
 	`CREATE INDEX IF NOT EXISTS archived_messages_retention_idx
 		ON archived_messages(content_state, internal_date, id)`,
-	`CREATE INDEX IF NOT EXISTS alias_messages_alias_uid_idx
-		ON alias_messages(alias_id, mailbox_uid DESC)`,
 	`CREATE INDEX IF NOT EXISTS alias_messages_alias_otp_idx
 		ON alias_messages(alias_id, created_at DESC, message_id DESC) WHERE otp <> ''`,
+}
+
+func init() {
+	additiveQueryIndexes = append(additiveQueryIndexes, wave1PerformanceQueryIndexes...)
+}
+
+var wave1PerformanceQueryIndexes = []queryIndex{
+	{
+		"idx_aliases_pool_enroll_candidates",
+		"ON aliases (account_id, id) WHERE enabled = TRUE AND auto_enroll_eligible = TRUE AND credential_mode = 'v2' AND credential_version > 0",
+	},
+	{
+		"idx_account_pacing_events_account_observed",
+		"ON account_pacing_events (account_id, observed_at)",
+	},
+	{
+		"idx_archived_messages_account_created_bytes",
+		"ON archived_messages (account_id, created_at DESC) INCLUDE (content_bytes)",
+	},
 }

@@ -466,6 +466,9 @@ func (s *Store) enqueueAliasWebhookEventsTx(
 			return err
 		}
 		if affected, _ := res.RowsAffected(); affected == 1 {
+			if active, ok := activeArchivePublications.Load(tx); ok {
+				active.(*archivePublicationTx).webhooksEnqueued = true
+			}
 			if _, err := s.txExecContext(ctx, tx, `
 				INSERT INTO pool_client_daily_stats(client_id, day_utc, stripe, webhook_enqueued)
 				VALUES(?, ?, (hashtext(?::text) & 31)::smallint, 1)

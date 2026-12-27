@@ -2,6 +2,30 @@
 
 本文件记录 `t508708/icloud-mail` 的发布版本，与 API 路径、数据库 schema 和邮箱凭据版本分别管理。
 
+## v0.3.0-rc.12 - 2026-12-27
+
+- **10x～50x 规模 PostgreSQL 扩展性彻底根治、零关联扫表与 HOT `fillfactor` 治理**：
+  - **消除全部 N×M 关联子查询与读放大热点**：重构 `ListPoolAccounts`、`PoolDashboardStats`、`ListPoolClaimableAccounts`、`ListPoolMembers`、`listPoolLeases` 与 `sort_spec.go` 为多 CTE 反连接聚合（严格保留停用账号下 `leased`/`used`/`paused` 成员统计口径）；将 `ListAliasesPage`、`SuggestInboxAliases`、`GetAccount`、`ListAccountsPage`、`ListAccounts`、`ListAccountHealthSignals`、`GetMailboxBinding*` 升级为先分页后 `LATERAL` / 单遍聚合，热路径 `ListEnabledAccounts` 与 `listAliases` 跳过冗余表扫描；合并仪表盘 `apple_alias_creation_events` 两次全表统计为单遍 `FILTER` 聚合；修复 `ListFamilyOverview` 500 条分页遍历防止 5,000+ 规模静默截断。
+  - **恢复 `pg_trgm` GIN 索引生效并补齐 18 条精准覆盖/部分索引**：将收件箱、别名列表与建议查询中的跨表 `OR` 模糊检索改写为 `IN` 子查询隔离与 `AND` 表达式预筛，彻底恢复 `pg_trgm` GIN 索引命中；统一全仓 `COALESCE(al.last_sync_error, '') <> 'APPLE_ALIAS_CONFIRMATION_PENDING'` 谓词以 100% 匹配 `aliases_account_enabled_confirmed_idx`；新增 18 条 `CONCURRENTLY` 覆盖与部分索引（含 `/self-check` 专用 `account_jobs_recent_obs_idx`、`archived_messages_created_at_sla_idx`、`archived_messages_available_bytes_idx`、`audit_logs_trusted_account_idx`、`audit_logs_admin_created_idx` 及全量有界清理索引），下线 9 条冗余/伤 HOT 旧索引并保留 `pool_members_state_alias_idx` 服务稀疏状态筛选；新增 `account_runtime_leases(70)`、`account_jobs(75)`、`pool_leases(80)`、`pool_members(80)` 幂等免锁 `fillfactor` 收敛治理；全部历史清理/回收任务升级为 `LIMIT` 有界分批删除，防止大库单事务长锁。
+- **远端协议与防封 Issues 修复（#112、#113）**：
+  - **修复 Issue #112（设备展示与登录修复协议缺陷）**：修正 iOS/iPadOS/macOS ≥26 展示版本被错误 `-9` 降版落库并与前端契约矛盾的问题；修复 CN 账号登录修复页 `widgetOrigin` 硬编码全球域的问题；清理 `region.go` 中未生效的 setup 相对 `Location` 死代码并补齐回归测试。
+  - **修复 Issue #113（Anisette 首次 Provision 频控与防覆盖加固）**：将 `AdiPB` 为空的首次 provisioning 路径统一纳入 `ReprovisionDailyLimit` 频控、防封事件审计与保存失败指数退避；在风险图汇总中对单次无错误 `first_provision` 精准豁免避免误报；当首次 Provision 已成功落库但紧随其后的取头请求失败（如 502）时立即终止切服，保留已落库身份并透传错误（绝不切备用节点覆盖新 CAS 版本）；为 `saveFailStates` 增加带最短间隔（`1h` / 超 64 条 `1m`）的持锁过期回收，防止删号孤儿记录长期驻留与批量失败时 `O(N²)` 扫描。
+- **全仓 21 组依赖安全升级、CVE 清零与 Vite 8 零告警构建**：
+  - 统一升级主仓 Go 依赖、`sidecar/apple-device/sap-helper` 依赖、GitHub Actions（`checkout`/`setup-go`/`setup-node`/`docker` 等）及 `web/` 前端依赖（升级至 Vue 3.5.48、Element Plus 2.14.10、Vue Router 5.7.6、Vite 8，并清理 `:deep` 选择器实现 0 warning 打包）；主仓与 `sap-helper` 双 Go 模块 `govulncheck ./...` 全部实现 0 已知漏洞。
+
+## v0.3.0-rc.11 - 2026-12-26
+
+- **运行期 PostgreSQL 零空转重构、HOT 写放大根治与全控制台 SLA 全面提速**：
+  - **消除高频读写、全表/索引扫表与写放大**：清理 5 个伤 HOT/冗余索引（覆盖 `account_runtime_leases`、`apple_family_snapshots`、`account_jobs`、`pool_members` 等核心热表），启动自检 `pg_stat_user_tables` 统计缺失并按需执行 `ANALYZE`；落地 `account_runtime_leases` 增量续租、`apple_family_snapshots` 内容无变更跳过覆写、`pool_members` 零扫表精准查询与停用账号非心跳僵尸任务自动清理（`cancelled`）；生产实测稳态下 `account_runtime_leases` HOT 更新率从 `0.35%` 提升至 `100.00%`、`apple_aps_devices` HOT 率达 `100.00%`、`pool_members` 与 `apple_family_snapshots` 稳态零扫表/零无效写。
+  - **后台调度全面事件驱动化与 IMAP 503 根治**：将自动建号（`autocreate`）、Webhook 投递、邮箱池维护与后台设备作业从高频盲轮询重构为事件驱动唤醒与精准到期调度；实现 IMAP 同步连接分流抢占与人工操作通道优先解阻，消除业务高峰收信 503 与长轮询积压。
+  - **管理台慢查询与 SLA 下推优化**：将运维概览、仪表盘聚合、审计日志、账号健康列表及 SLA 百分位统计下推至 PostgreSQL 并补齐复合索引；前端落地按接口类型分层超时、SWR 请求去重、保活状态精准刷新与详情页零卡顿体验。
+- **Apple 原生协议、Sidecar 原子发布与收件链路全栈复检修复**：
+  - **APS 证书强续期闭环与 Sidecar 原子隔离**：在 `apple_aps_devices` 引入 `rotation_reregister_pending` 持久化标记并与 `withDeviceOpPermit` / `RemoveAccountDevice` / `ClearAppleAPSRegistration` 原子协同，彻底消除证书轮换重注册竞态、移除当前设备后误重注册、旧保活报错覆写以及 `last_error_message` 清理边界缺陷；在 `sidecar/apple-device/server.py` 为 `force_renew` 与 `restore_snapshot` 的 `os.rename` 补齐目录 `fsync` 失败即时隔离机制（`_quarantine_profile`），确保半落盘设备配置绝不被消费。
+  - **Store 204/2FA、GSA 凭据错误与 Delegate 原生协议加固**：修复 Store 204 重签与本机 2FA 协议、首次 `DiscoverPhones` 返回 201 `AutoSent` 且空 `Continuation` 遗漏冷却、以及 `!hasLiveGSA` 重建遇 `noTrustedDevices=true` 时残留旧 SMS 挑战与摘要不同步缺陷；修复 GSA 密码/凭据错误被误包装问题并在前后端精准透传真实错误；强化 `DELEGATE_MOBILEME_STATUS_1` / 未激活 / 分区不匹配诊断提示，完善原生条款自动同意与跨区自愈能力，并增加 Apple 上游协议漂移防护。
+  - **收件尾置 `X-ICLOUD-HME` 头保真与 18 项误拦截清零**：修复 IMAP 抓取截断导致 Apple 尾置 `X-ICLOUD-HME` 路由头丢失进而无法归属隐藏邮箱的问题；全面清理此前 87 条批量安全加固引入的 18 项真实业务误拦截（涵盖直连 IMAP 代理回退、受控 DNS/TUN Fake-IP 策略、共享接收器独立排空游标 `forward_drain_sync_states`、Public IMAP 跨消息流式扫描预算、自动登录接码提取与 Let's Encrypt / Kubernetes 合法符号链接权限校验），保留全部安全底线并补齐双面回归测试。
+- **主号与子号批量新增 / 批量删除全栈落地**：
+  - 新增主号与子号批量创建及批量删除管理端接口与前端树状表格中英双语交互（支持文本批量导入、角色/代理配置、部分失败明细回显与逐项结果追踪），内置 RBAC 权限校验、代理地理探测复用与防封节流护栏，同步更新 [docs/openapi.yaml](docs/openapi.yaml) 与内置 `/docs/` 文档。
+
 ## v0.3.0-rc.10 - 2026-12-25
 
 - **全仓顶级工程打磨（深水区边界漏洞清零、全链路 10x~100x 性能重构、Native-First 原生设备化与全仓大瘦身，非测试代码净减约 8,300+ 行）**：
