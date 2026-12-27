@@ -19,12 +19,14 @@ import (
 )
 
 type archiveCandidate struct {
-	uid          uint32
-	internalDate time.Time
-	rawSize      int64
-	upstreamSeen bool
-	aliasIDs     []int64
-	parsed       parsedMessage
+	uid             uint32
+	internalDate    time.Time
+	rawSize         int64
+	upstreamSeen    bool
+	upstreamDeleted bool
+	flagsKnown      bool
+	aliasIDs        []int64
+	parsed          parsedMessage
 }
 
 func archiveCursorReset(previous *domain.IMAPSyncState, accountID int64, validity, upperUID uint32) (reset, rewind bool) {

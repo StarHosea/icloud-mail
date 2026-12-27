@@ -10,8 +10,14 @@ func containsCJK(s string) bool {
 }
 
 var exactZhToEnErrors = map[string]string{
-	"Apple ID 密码未通过认证": "Apple ID password authentication failed",
-	"资源不存在":            "Resource not found", "请求处理失败，请稍后重试": "Request failed, please try again later", "客户端已断开连接": "Client closed connection",
+	"邮件或邮箱已变更，请刷新列表":                     "The message or mailbox has changed. Refresh the list.",
+	"移动结果未确认，请先核对 iCloud 收件箱和废纸篓，避免重复操作": "Move unconfirmed. Check iCloud Inbox and Trash before trying again.",
+	"当前邮箱只读或不支持安全移动，请在 iCloud 中操作":       "This mailbox is read-only or does not support a safe move. Use iCloud directly.",
+	"无法确定唯一的 iCloud 废纸篓，未移动邮件":           "Could not identify a unique iCloud Trash folder. No message was moved.",
+	"等待 iCloud 邮箱响应超时，未发送移动指令，请稍后重试":     "iCloud Mail timed out before the move was sent. Try again later.",
+	"暂时无法访问 iCloud 邮箱，未发送移动指令，请稍后重试":     "iCloud Mail is unavailable. No move was sent. Try again later.",
+	"Apple ID 密码未通过认证":                   "Apple ID password authentication failed",
+	"资源不存在":                              "Resource not found", "请求处理失败，请稍后重试": "Request failed, please try again later", "客户端已断开连接": "Client closed connection",
 	"JSON 请求体格式错误或包含未知字段": "Invalid JSON payload or unknown fields", "请求参数不合法": "Invalid request parameters", "登录会话已失效": "Session expired, please sign in again",
 	"未登录或会话已过期": "Authentication required or session expired", "缺少查看权限": "Insufficient view permissions", "权限不足": "Permission denied",
 	"CSRF 校验失败": "CSRF token validation failed", "请求校验失败，请刷新页面后重试": "Security verification failed, please refresh and retry",

@@ -123,13 +123,7 @@ func fetchArchiveCandidateHeaders(
 	}
 	seen := make(map[uint32]struct{}, len(uids))
 	var candidates []archiveCandidate
-	type pendingTruncated struct {
-		uid          uint32
-		internalDate time.Time
-		rawSize      int64
-		upstreamSeen bool
-	}
-	var truncatedList []pendingTruncated
+	var truncatedList []archiveCandidate
 	for message := command.Next(); message != nil; message = command.Next() {
 		var candidate archiveCandidate
 		var header []byte
@@ -144,10 +138,13 @@ func fetchArchiveCandidateHeaders(
 			case imapclientv2.FetchItemDataRFC822Size:
 				candidate.rawSize = item.Size
 			case imapclientv2.FetchItemDataFlags:
+				candidate.flagsKnown = true
 				for _, flag := range item.Flags {
-					if flag == imapv2.FlagSeen {
+					switch flag {
+					case imapv2.FlagSeen:
 						candidate.upstreamSeen = true
-						break
+					case imapv2.FlagDeleted:
+						candidate.upstreamDeleted = true
 					}
 				}
 			case imapclientv2.FetchItemDataBodySection:
@@ -193,12 +190,7 @@ func fetchArchiveCandidateHeaders(
 			return nil, fmt.Errorf("fetch candidate headers omitted header literal for UID %d", candidate.uid)
 		}
 		if headerTruncated {
-			truncatedList = append(truncatedList, pendingTruncated{
-				uid:          candidate.uid,
-				internalDate: candidate.internalDate,
-				rawSize:      candidate.rawSize,
-				upstreamSeen: candidate.upstreamSeen,
-			})
+			truncatedList = append(truncatedList, candidate)
 			continue
 		}
 		matchedCandidate, include, err := classifyCandidateFromHeader(candidate, header, aliases, account, settings)
@@ -215,25 +207,19 @@ func fetchArchiveCandidateHeaders(
 	if len(seen) != len(requested) {
 		return nil, fmt.Errorf("fetch candidate headers omitted %d requested UID(s)", len(requested)-len(seen))
 	}
-	for _, item := range truncatedList {
-		candidate := archiveCandidate{
-			uid:          item.uid,
-			internalDate: item.internalDate,
-			rawSize:      item.rawSize,
-			upstreamSeen: item.upstreamSeen,
-		}
-		narrowHeader, narrowErr := fetchMinimalCandidateHeader(client, item.uid, settings.maxHeaderBytes)
+	for _, candidate := range truncatedList {
+		narrowHeader, narrowErr := fetchMinimalCandidateHeader(client, candidate.uid, settings.maxHeaderBytes)
 		if errors.Is(narrowErr, errMinimalHeaderExceeded) {
-			fallbackHeader, fallbackErr := fetchNoCCStrongCandidateHeader(client, item.uid, settings.maxHeaderBytes)
+			fallbackHeader, fallbackErr := fetchNoCCStrongCandidateHeader(client, candidate.uid, settings.maxHeaderBytes)
 			if errors.Is(fallbackErr, errMinimalHeaderExceeded) {
-				slog.Warn("跳过剥离Cc后仍超限的候选邮件", "account_id", account.ID, "uid", item.uid, "limit_bytes", max(settings.maxHeaderBytes, 512<<10))
+				slog.Warn("跳过剥离Cc后仍超限的候选邮件", "account_id", account.ID, "uid", candidate.uid, "limit_bytes", max(settings.maxHeaderBytes, 512<<10))
 				continue
 			}
 			if fallbackErr != nil {
-				return nil, fmt.Errorf("fetch no-Cc strong candidate header for UID %d: %w", item.uid, fallbackErr)
+				return nil, fmt.Errorf("fetch no-Cc strong candidate header for UID %d: %w", candidate.uid, fallbackErr)
 			}
 			if len(fallbackHeader) == 0 {
-				slog.Warn("跳过剥离Cc降级头部为空的候选邮件", "account_id", account.ID, "uid", item.uid)
+				slog.Warn("跳过剥离Cc降级头部为空的候选邮件", "account_id", account.ID, "uid", candidate.uid)
 				continue
 			}
 			matchedCandidate, include, err := classifyStrongOnlyCandidateFromHeader(candidate, fallbackHeader, aliases, account, settings)
@@ -246,10 +232,10 @@ func fetchArchiveCandidateHeaders(
 			continue
 		}
 		if narrowErr != nil {
-			return nil, fmt.Errorf("fetch minimal candidate header for UID %d: %w", item.uid, narrowErr)
+			return nil, fmt.Errorf("fetch minimal candidate header for UID %d: %w", candidate.uid, narrowErr)
 		}
 		if len(narrowHeader) == 0 {
-			slog.Warn("跳过精简头部为空的候选邮件", "account_id", account.ID, "uid", item.uid)
+			slog.Warn("跳过精简头部为空的候选邮件", "account_id", account.ID, "uid", candidate.uid)
 			continue
 		}
 		matchedCandidate, include, err := classifyCandidateFromHeader(candidate, narrowHeader, aliases, account, settings)

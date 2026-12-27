@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"time"
 
 	imap "github.com/emersion/go-imap/v2"
@@ -18,6 +17,8 @@ import (
 // LiveReadTimeout covers a cold IMAP connection, native authentication and
 // mailbox access. A foreground warm-up needs the same budget as a live read.
 const LiveReadTimeout = 45 * time.Second
+
+const liveTrashTimeout = 15 * time.Second
 
 var ErrLiveUnavailable = errors.New("iCloud IMAP unavailable")
 var ErrLiveChanged = errors.New("iCloud mailbox changed, refresh required")
@@ -133,6 +134,9 @@ func (l *Live) Trash(ctx context.Context, id int64, validity, uid uint32, token 
 	if validity == 0 || uid == 0 || token == "" {
 		return ErrLiveChanged
 	}
+	// Bound queueing and cold TLS retries for this interactive action only.
+	ctx, cancel := context.WithTimeout(ctx, liveTrashTimeout)
+	defer cancel()
 	_, err := l.run(ctx, id, &liveRequest{validity: validity, uid: uid, token: token, force: true})
 	return err
 }
@@ -271,10 +275,25 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 				s.targetAliasID = 0
 			}
 			found, e := fetchArchiveCandidateHeaders(client, []uint32{r.uid}, aliases, a, s)
+			if write && isLiveTimeout(e) {
+				cause = e
+				return ErrLiveUnavailable
+			}
 			if e != nil || len(found) != 1 || found[0].uid != r.uid || !slices.Equal(found[0].aliasIDs, []int64{id}) {
 				return ErrLiveChanged
 			}
 			if write {
+				if found[0].upstreamDeleted {
+					l.cache.invalidate(a.ID)
+					reuse = true
+					return ErrLiveChanged
+				}
+				trash, e := liveTrashTarget(client, box, found[0].flagsKnown, timing)
+				if e != nil {
+					reuse = errors.Is(e, ErrTrashUnsupported) || errors.Is(e, ErrTrashFolder)
+					return e
+				}
+				timing.enter("trash_recheck")
 				current, e := l.repo.GetAlias(ctx, id)
 				if e != nil || !current.Enabled || current.AccountID != a.ID {
 					return ErrLiveChanged
@@ -283,8 +302,15 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 				if e != nil || !liveDirect(original) || liveScope(original, current) != k {
 					return ErrLiveChanged
 				}
+				// Don't start a write at the end of a slow cold connection.
+				if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 3*time.Second {
+					reuse = true
+					return context.DeadlineExceeded
+				}
 				defer l.cache.invalidate(a.ID)
-				return moveLiveTrash(client, r.uid)
+				e = moveLiveTrash(ctx, client, r.uid, trash, timing)
+				reuse = e == nil
+				return e
 			}
 			r.raw, e = liveRaw(client, r.uid, found[0].rawSize, s.maxMessageBytes)
 			reuse = e == nil
@@ -316,6 +342,10 @@ func (l *Live) run(ctx context.Context, id int64, r *liveRequest) (out domain.Li
 		return nil
 	})
 	if err != nil {
+		if r.uid != 0 && r.force && !errors.Is(err, ErrTrashUnconfirmed) &&
+			(errors.Is(ctx.Err(), context.DeadlineExceeded) || isLiveTimeout(cause)) {
+			return domain.LiveMailbox{}, context.DeadlineExceeded
+		}
 		return domain.LiveMailbox{}, err
 	}
 	return out, nil
@@ -437,34 +467,6 @@ func liveRaw(c *imapclient.Client, uid uint32, size int64, limit int) ([]byte, e
 		return nil, ErrLiveUnavailable
 	}
 	return raw, nil
-}
-func moveLiveTrash(c *imapclient.Client, uid uint32) error {
-	// go-imap otherwise emulates MOVE using EXPUNGE, which could purge unrelated mail.
-	if uid == 0 || !c.Caps().Has(imap.CapMove) {
-		return ErrLiveUnavailable
-	}
-	var options *imap.ListOptions
-	if c.Caps().Has(imap.CapSpecialUse) {
-		options = &imap.ListOptions{SelectSpecialUse: true}
-	}
-	list := c.List("", "*", options)
-	trash := ""
-	for m := list.Next(); m != nil; m = list.Next() {
-		if m.Mailbox != "" && slices.Contains(m.Attrs, imap.MailboxAttrTrash) && !slices.Contains(m.Attrs, imap.MailboxAttrNoSelect) && !strings.EqualFold(m.Mailbox, "INBOX") {
-			if trash != "" && trash != m.Mailbox {
-				list.Close()
-				return ErrLiveUnavailable
-			}
-			trash = m.Mailbox
-		}
-	}
-	if list.Close() != nil || trash == "" {
-		return ErrLiveUnavailable
-	}
-	if _, err := c.Move(imap.UIDSetNum(imap.UID(uid)), trash).Wait(); err != nil {
-		return ErrLiveUnavailable
-	}
-	return nil
 }
 
 // Batch missing UIDs, parsing each literal as it arrives. Neither raw MIME

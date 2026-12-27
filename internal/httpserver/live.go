@@ -98,15 +98,26 @@ func (s *Server) adminTrashMessage(c *gin.Context) {
 		result = "failed"
 	}
 	s.audit(c, &session.AdminID, session.Username, "icloud_trash", "alias", strconv.FormatInt(id, 10), result, "")
-	if errors.Is(err, mail.ErrLiveChanged) {
-		writeAdminAPIError(c, 409, "MESSAGE_CHANGED", "邮件或邮箱已变更，请刷新列表")
-		return
+	writeTrashResult(c, err)
+}
+
+func writeTrashResult(c *gin.Context, err error) {
+	switch {
+	case err == nil:
+		writeAdminAPIData(c, http.StatusOK, gin.H{"moved": true})
+	case errors.Is(err, mail.ErrLiveChanged):
+		writeAdminAPIError(c, http.StatusConflict, "MESSAGE_CHANGED", "邮件或邮箱已变更，请刷新列表")
+	case errors.Is(err, mail.ErrTrashUnconfirmed):
+		writeAdminAPIError(c, http.StatusConflict, "TRASH_UNCONFIRMED", "移动结果未确认，请先核对 iCloud 收件箱和废纸篓，避免重复操作")
+	case errors.Is(err, mail.ErrTrashUnsupported):
+		writeAdminAPIError(c, http.StatusConflict, "TRASH_UNSUPPORTED", "当前邮箱只读或不支持安全移动，请在 iCloud 中操作")
+	case errors.Is(err, mail.ErrTrashFolder):
+		writeAdminAPIError(c, http.StatusConflict, "TRASH_FOLDER_UNKNOWN", "无法确定唯一的 iCloud 废纸篓，未移动邮件")
+	case errors.Is(err, context.DeadlineExceeded):
+		writeAdminAPIError(c, http.StatusServiceUnavailable, "TRASH_TIMEOUT", "等待 iCloud 邮箱响应超时，未发送移动指令，请稍后重试")
+	default:
+		writeAdminAPIError(c, http.StatusServiceUnavailable, "TRASH_UNAVAILABLE", "暂时无法访问 iCloud 邮箱，未发送移动指令，请稍后重试")
 	}
-	if err != nil {
-		writeAdminAPIError(c, 502, "TRASH_UNCONFIRMED", "无法确认 iCloud 移动结果，请刷新邮箱核对")
-		return
-	}
-	writeAdminAPIData(c, http.StatusOK, gin.H{"moved": true})
 }
 func (s *Server) liveSearch(c *gin.Context, ids []int64, aliasID int64, f adminInboxFilter, limit, offset int) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 55*time.Second)

@@ -402,14 +402,23 @@ async function moveToTrash() {
       { type: "warning", confirmButtonText: tt("移至废纸篓", "Move to Trash"), cancelButtonText: tt("取消", "Cancel") }
     );
     if (props.alias?.id !== id || selectedMessage.value?.trash_token !== message.trash_token) return;
-    await apiRequest(`/aliases/${encodeURIComponent(id)}/messages/trash`, {
+    const result = await apiRequest(`/aliases/${encodeURIComponent(id)}/messages/trash`, {
       method: "POST", csrfToken: auth.state.csrfToken,
       body: { uid_validity: message.uid_validity, mailbox_uid: message.mailbox_uid, trash_token: message.trash_token },
     });
+    if (result?.moved !== true) {
+      ElMessage.warning(tt("请核对 iCloud 收件箱和废纸篓，移动结果未确认", "Move unconfirmed. Check iCloud Inbox and Trash."));
+      return;
+    }
     ElMessage.success(tt("已移至 iCloud 废纸篓", "Moved to iCloud Trash"));
     if (props.alias?.id === id) emit("sync");
   } catch (error) {
-    if (error !== "cancel" && error !== "close") showRequestError(error, tt("请刷新邮箱核对移动结果", "Refresh to check whether the message moved"));
+    if (error === "cancel" || error === "close") return;
+    // A proxy can replace the API envelope even after iCloud accepted a move.
+    const uncertain = error?.status === 0 || error?.code === "INVALID_RESPONSE" ||
+      (error?.status >= 500 && !["TRASH_TIMEOUT", "TRASH_UNAVAILABLE"].includes(error.code));
+    showRequestError(uncertain ? { requestId: error.requestId } : error,
+      tt("移动结果未确认，请先核对 iCloud 收件箱和废纸篓，避免重复操作", "Move unconfirmed. Check iCloud Inbox and Trash before trying again."));
   } finally {
     trashing.value = false;
   }

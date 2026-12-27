@@ -32,6 +32,11 @@ func (t *liveTiming) enter(stage string) {
 	t.stage, t.since = stage, now
 }
 
+func isLiveTimeout(err error) bool {
+	var n net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &n) && n.Timeout()
+}
+
 func liveErrorKind(err error) string {
 	var n net.Error
 	switch {
@@ -39,7 +44,7 @@ func liveErrorKind(err error) string {
 		return "ok"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &n) && n.Timeout():
+	case isLiveTimeout(err):
 		return "timeout"
 	case errors.Is(err, domain.ErrNativeAuthRequired):
 		return "native_session_required"
@@ -47,9 +52,15 @@ func liveErrorKind(err error) string {
 		return "native_mail_unavailable"
 	case errors.Is(err, ErrNativeIMAPAccountChanged), errors.Is(err, ErrLiveChanged):
 		return "changed"
+	case errors.Is(err, ErrTrashUnsupported):
+		return "trash_unsupported"
+	case errors.Is(err, ErrTrashFolder):
+		return "trash_folder"
+	case errors.Is(err, ErrTrashUnconfirmed):
+		return "trash_unconfirmed"
 	case errors.Is(err, ErrLiveUnavailable):
 		return "unavailable"
-	case n != nil:
+	case errors.As(err, &n):
 		return "network"
 	default:
 		return "other"
