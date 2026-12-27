@@ -61,3 +61,26 @@ func TestOTPResult(t *testing.T) {
 		})
 	}
 }
+
+func TestOTPMailboxEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode                         string
+		aliasEnabled, accountEnabled, want bool
+	}{
+		{"active", domain.AliasCredentialModeV2, true, true, true},
+		{"legacy", domain.AliasCredentialModeLegacy, true, true, false},
+		{"missing mode", "", true, true, false},
+		{"disabled alias", domain.AliasCredentialModeV2, false, true, false},
+		{"disabled account", domain.AliasCredentialModeV2, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var binding domain.MailboxBinding
+			binding.Alias.CredentialMode = tc.mode
+			binding.Alias.Enabled = tc.aliasEnabled
+			binding.Account.Enabled = tc.accountEnabled
+			if got := otpMailboxEnabled(binding); got != tc.want {
+				t.Fatalf("otpMailboxEnabled = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

@@ -32,6 +32,14 @@ type otpRequestContext struct {
 	WaitDuration time.Duration
 }
 
+// OTP history is part of the v2 contract. Legacy aliases must continue to
+// use the original mailbox endpoints even if a stale credential bundle or
+// hash happens to remain on the row.
+func otpMailboxEnabled(binding domain.MailboxBinding) bool {
+	return binding.Alias.CredentialMode == domain.AliasCredentialModeV2 &&
+		binding.Alias.Enabled && binding.Account.Enabled
+}
+
 // otpHistory is deliberately a repeatable cache read. Neither authentication
 // form consumes a code or changes upstream/local message flags.
 func (s *Server) otpHistory(c *gin.Context) {
@@ -41,11 +49,7 @@ func (s *Server) otpHistory(c *gin.Context) {
 		return
 	}
 	binding := reqCtx.Binding
-	// OTP history is part of the v2 contract. Legacy aliases must continue to
-	// use the original mailbox endpoints even if a stale credential bundle or
-	// hash happens to remain on the row.
-	if binding.Alias.CredentialMode != domain.AliasCredentialModeV2 ||
-		!binding.Alias.Enabled || !binding.Account.Enabled {
+	if !otpMailboxEnabled(binding) {
 		s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "API Key 无效")
 		return
 	}
@@ -150,7 +154,7 @@ func (s *Server) writeOTPHistoryIfReady(c *gin.Context, reqCtx otpRequestContext
 		}
 		return true
 	}
-	if !current.Alias.Enabled || !current.Account.Enabled ||
+	if !otpMailboxEnabled(current) ||
 		current.Alias.ID != reqCtx.Binding.Alias.ID ||
 		!secure.HashEqual(current.Alias.APIKeyHash, reqCtx.Binding.Alias.APIKeyHash) {
 		s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已更新或邮箱已停用")

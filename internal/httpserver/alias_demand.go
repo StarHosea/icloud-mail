@@ -114,7 +114,7 @@ func (s *Server) refreshDemandOTPMailbox(c *gin.Context, binding domain.MailboxB
 			}
 			return domain.MailboxBinding{}, false
 		}
-		if !current.Alias.Enabled || !current.Account.Enabled || current.Alias.ID != binding.Alias.ID || !secure.HashEqual(current.Alias.APIKeyHash, binding.Alias.APIKeyHash) {
+		if !otpMailboxEnabled(current) || current.Alias.ID != binding.Alias.ID || !secure.HashEqual(current.Alias.APIKeyHash, binding.Alias.APIKeyHash) {
 			s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已更新或邮箱已停用")
 			return domain.MailboxBinding{}, false
 		}

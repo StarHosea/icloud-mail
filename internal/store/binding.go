@@ -112,7 +112,7 @@ var (
 	mailboxIdentityByAliasIDQuery = `SELECT ` +
 		strings.ReplaceAll(mailboxIdentityAliasColumns, "ac.", "a.") + ", " + mailboxIdentityAccountColumns +
 		mailboxJoin + ` WHERE al.id = $1`
-	mailboxPickupIdentityColumns = `al.id, al.account_id, al.address, al.api_key_hash, al.enabled,
+	mailboxPickupIdentityColumns = `al.id, al.account_id, al.address, al.api_key_hash, al.credential_mode, al.enabled,
 		a.id, a.enabled, a.receive_mode`
 	mailboxPickupIdentityByAliasIDQuery    = `SELECT ` + mailboxPickupIdentityColumns + mailboxJoin + ` WHERE al.id = $1`
 	mailboxPickupIdentityByAPIKeyHashQuery = `SELECT ` + mailboxPickupIdentityColumns + mailboxJoin + ` WHERE al.api_key_hash = $1`
@@ -139,7 +139,8 @@ func (s *Store) readMailboxPickupIdentity(ctx context.Context, query string, arg
 	var binding domain.MailboxBinding
 	var aliasEnabled, accountEnabled bool
 	if err := s.queryRowContext(ctx, query, arg).Scan(
-		&binding.Alias.ID, &binding.Alias.AccountID, &binding.Alias.Address, &binding.Alias.APIKeyHash, &aliasEnabled,
+		&binding.Alias.ID, &binding.Alias.AccountID, &binding.Alias.Address, &binding.Alias.APIKeyHash,
+		&binding.Alias.CredentialMode, &aliasEnabled,
 		&binding.Account.ID, &accountEnabled, &binding.Account.ReceiveMode,
 	); err != nil {
 		if err == sql.ErrNoRows {
