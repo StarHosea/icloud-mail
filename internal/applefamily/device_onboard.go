@@ -125,6 +125,7 @@ func (s *Service) notifyOnboardAutoLogin(accountID int64) {
 func (s *Service) StartDeviceOnboard(ctx context.Context, adminID int64, input DeviceOnboardInput) (result DeviceOnboardResult, err error) {
 	defer s.beginForegroundAuth()()
 	defer clear(input.Password)
+	ctx = context.WithValue(ctx, inDeviceOnboardContextKey{}, true)
 	input.AccountRole = domain.NormalizeAccountRole(input.AccountRole)
 	if input.AccountRole == "" {
 		return result, store.ErrDeviceFirstInput
@@ -265,6 +266,7 @@ func (s *Service) StartDeviceOnboard(ctx context.Context, adminID int64, input D
 }
 
 func (s *Service) resumeDeviceOnboard(ctx context.Context, adminID int64, account domain.Account, input DeviceOnboardInput) (result DeviceOnboardResult, err error) {
+	ctx = context.WithValue(ctx, inDeviceOnboardContextKey{}, true)
 	repo := s.repo.(deviceFirstRepository)
 	generation, err := repo.GetLatestDeviceGeneration(ctx, account.ID)
 	if readinessMissing(err) || err == nil && generation.Status != "candidate" {
@@ -343,6 +345,7 @@ func (s *Service) resumeDeviceOnboard(ctx context.Context, adminID int64, accoun
 
 func (s *Service) VerifyDeviceOnboard(ctx context.Context, accountID, adminID int64, id, code, method string, phoneID int) (DeviceOnboardResult, error) {
 	defer s.beginForegroundAuth()()
+	ctx = context.WithValue(ctx, inDeviceOnboardContextKey{}, true)
 	var result DeviceOnboardResult
 	row, summary, err := s.registeredChallenge(ctx, id, adminID)
 	if err != nil {
@@ -388,7 +391,7 @@ func (s *Service) tryOnboardLocalCode(ctx context.Context, accountID, adminID in
 	if !auth.LocalCodeEligible || auth.Method != applenative.MethodTrustedDevice {
 		return DeviceOnboardResult{}, false, nil
 	}
-	op, cancel := context.WithTimeout(ctx, 35*time.Second)
+	op, cancel := context.WithTimeout(context.WithValue(ctx, inDeviceOnboardContextKey{}, true), 35*time.Second)
 	defer cancel()
 	value, err := s.SubmitChallenge(op, auth.ChallengeID, adminID, ChallengeSubmit{UseLocalDeviceCode: true})
 	if err == nil {

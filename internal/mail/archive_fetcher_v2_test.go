@@ -414,7 +414,7 @@ func TestFetchArchiveCandidateHeadersNoCCStrongFallback(t *testing.T) {
 func TestLiveTLSBudgets(t *testing.T) {
 	settings := fetchSettings{timeout: 8 * time.Second, liveTiming: &liveTiming{}}
 	cn := archiveTLSBudgets("imap.mail.icloud.com.cn", settings)
-	if len(cn) != 3 || cn[0] != 4*time.Second || cn[1] != 4*time.Second || cn[2] != 16*time.Second {
+	if len(cn) != 3 || cn[0] != 4*time.Second || cn[1] != 4*time.Second || cn[2] != 8*time.Second {
 		t.Fatal(cn)
 	}
 	if global := archiveTLSBudgets("imap.mail.me.com", settings); len(global) != 1 || global[0] != settings.timeout {

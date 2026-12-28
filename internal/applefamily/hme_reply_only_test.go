@@ -30,12 +30,16 @@ func TestReplyOnlyHMECache(t *testing.T) {
 			t.Fatalf("unavailable=%t want=%t err=%v", got, want, err)
 		}
 	}
-	check(false)
+	check(true)
 	urls["nativeHMEReplyOnly"] = "1"
 	check(true)
 	urls["nativeHMEUnavailableScope"] = "new"
 	check(false)
 	urls["nativeHMEUnavailableScope"] = scope
 	now = now.Add(time.Hour)
+	check(false)
+	delete(urls, "nativeHMEReplyOnly")
+	check(true)
+	now = now.Add(5 * time.Hour)
 	check(false)
 }

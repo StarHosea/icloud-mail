@@ -291,6 +291,7 @@ func run() error {
 		},
 		logger,
 		autocreate.WithChannelAvailability(hmeService.CreationChannelAvailability),
+		autocreate.WithChannelRecovery(hmeService.DemandScheduledCreationRecovery),
 	)
 	if err != nil {
 		return fmt.Errorf("初始化隐私邮箱自动创建服务: %w", err)
@@ -372,6 +373,8 @@ func run() error {
 		defer activeReceiver.Close()
 		manager.SetAccountEvictionHook(activeReceiver.CancelAccount)
 		web.SetMailboxWatchHealth(activeReceiver.Healthy)
+		web.SetAccountArmer(activeReceiver.ArmAccount)
+		web.SetAccountPrewarmer(activeReceiver.PrewarmAccount)
 		web.SetSharedMailboxReceiver(activeReceiver.SyncAlias)
 		publicIMAPService.SetAliasDemandSync(activeReceiver.SyncAlias)
 		combinedMailboxChanges := combineMailboxChanges(workerContext, db.MailboxChanges, activeReceiver.MailboxChanges)
@@ -393,8 +396,18 @@ func run() error {
 	fetcher.SetNativeAuthProvider(familyService)
 	mailEgressGuard := newMailEgressGuard(db, familyService, fetcher.EvictAllIdleConnections)
 	fetcher.SetEgressGuard(mailEgressGuard)
+	fetcher.SetEgressBreakerStateFunc(familyService.EgressBreakerRouteState)
 	seenWorker.SetEgressGuard(mailEgressGuard)
 	hmeService.SetAntiBanGuard(familyService)
+	manager.SetAccountLockGuard(familyService)
+	mailboxEvents.SetAccountLockManager(manager)
+	familyService.SetAccountLockedHook(func(id int64) {
+		manager.EvictLockedAccount(id)
+		hmeService.EvictLockedAccount(id)
+	})
+	if err := familyService.ReconcileLockedAccounts(workerContext); err != nil {
+		logger.Warn("locked account reconciliation failed", "error", err)
+	}
 	familyService.SetAccountRiskWake(hmeService.NotifyAutomaticLogin)
 	autoManager.SetEgressRouteResolver(hmeService.BackgroundEgressRoute)
 	autoManager.SetCreationGuard(func(ctx context.Context, accountID int64) error {
@@ -504,7 +517,7 @@ func run() error {
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
-		MaxHeaderBytes:    32 << 10,
+		MaxHeaderBytes:    64 << 10,
 	}
 	if err := publicIMAPService.Listen(cfg.PublicIMAPAddr); err != nil {
 		return fmt.Errorf("启动 IMAPS 监听器: %w", err)

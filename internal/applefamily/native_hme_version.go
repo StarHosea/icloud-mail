@@ -50,7 +50,7 @@ func (s *Service) nativeHMECapabilityScope(ctx context.Context, accountID int64)
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-const entitledNativeHMEUnavailableTTL = 10 * time.Minute
+const entitledNativeHMEUnavailableTTL = 6 * time.Hour
 
 func (s *Service) hasLocalPaidOrFamilyStorage(ctx context.Context, accountID int64) bool {
 	if family, err := s.repo.GetFamilySnapshot(ctx, accountID); err == nil && family.Member &&
@@ -87,8 +87,7 @@ func (s *Service) nativeHMEUnavailableStillValid(ctx context.Context, accountID 
 		}
 		sec, parseErr := strconv.ParseInt(rawTS, 10, 64)
 		ttl := entitledNativeHMEUnavailableTTL
-		// Reply-only settings are a stronger signal than an empty settings
-		// response. Still recheck on explicit refresh or a changed scope.
+		// Keep the separate hourly refresh for reply-only settings.
 		if urls["nativeHMEReplyOnly"] == "1" {
 			ttl = time.Hour
 		}

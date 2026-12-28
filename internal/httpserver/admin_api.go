@@ -232,6 +232,10 @@ type adminAPISessionDTO struct {
 }
 
 type adminAPIAccountDTO struct {
+	AccountLocked            bool                     `json:"account_locked"`
+	RiskState                string                   `json:"risk_state,omitempty"`
+	RiskReasonCode           string                   `json:"risk_reason_code,omitempty"`
+	RiskReasonDetail         string                   `json:"risk_reason_detail,omitempty"`
 	AccountRole              string                   `json:"account_role"`
 	ID                       int64                    `json:"id"`
 	Name                     string                   `json:"name"`
@@ -267,6 +271,8 @@ type adminAPIAccountDTO struct {
 	FamilyOrganizerAccountID int64                    `json:"family_organizer_account_id,omitempty"`
 	FamilyOrganizerEmail     string                   `json:"family_organizer_email,omitempty"`
 	FamilyMembersCount       int                      `json:"family_members_count,omitempty"`
+	NativeSessionStatus      string                   `json:"native_session_status,omitempty"`
+	NativeAuthenticated      bool                     `json:"native_authenticated"`
 	WebKeepalive             *webKeepaliveDTO         `json:"web_keepalive,omitempty"`
 	SyncProgress             *adminAPISyncProgressDTO `json:"sync_progress,omitempty"`
 	Proxy                    adminAPIProxyDTO         `json:"proxy"`
@@ -287,9 +293,24 @@ type webKeepaliveDTO struct {
 	NextKeepalive *string `json:"next_keepalive_at,omitempty"`
 }
 
+func (dto *adminAPIAccountDTO) applyRiskSignals(sig store.AccountHealthSignals) {
+	dto.RiskState, dto.RiskReasonCode, dto.RiskReasonDetail = sig.RiskState, sig.RiskReasonCode, sig.RiskReasonDetail
+	dto.AccountLocked = strings.EqualFold(sig.RiskState, domain.RiskStateFrozenLocked)
+	if dto.AccountLocked {
+		dto.HealthBucket = "locked"
+		dto.NativeAuthenticated = false
+		dto.NativeSessionStatus = "locked"
+		dto.WebKeepalive = &webKeepaliveDTO{Status: "locked"}
+		dto.CredentialExpiresAt = nil
+	}
+}
+
 func (s *Server) buildWebKeepaliveDTO(ctx context.Context, accountID int64, info hmesync.SessionInfo) webKeepaliveDTO {
 	var state store.AccountPageState
 	if s.store != nil {
+		if risk, err := s.store.GetAccountRiskState(ctx, accountID); err == nil && risk.State == domain.RiskStateFrozenLocked {
+			return webKeepaliveDTO{Status: "locked"}
+		}
 		if acc, err := s.store.GetAccount(ctx, accountID); err == nil && !acc.Enabled {
 			return webKeepaliveDTO{Enabled: false, Status: "disabled"}
 		}

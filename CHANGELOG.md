@@ -2,6 +2,54 @@
 
 本文件记录 `t508708/icloud-mail` 的发布版本，与 API 路径、数据库 schema 和邮箱凭据版本分别管理。
 
+## v0.3.0-rc.16 - 2026-12-28
+
+- **Apple 账号永久封禁 (`frozen_locked`) 全链路状态收敛、防复活与前端彻底去诱导止损**：
+  - **单事务级联自净 11 张会话/计划/任务表与启动存量自净**：新增 `internal/store/locked_account.go`（`LockAccountAndSyncSessions`、`ReconcileLockedAccountSessions`、`UnfreezeAccountAndResume`），账号触发永久封禁（`APPLE_ACCOUNT_LOCKED`）时在同一事务内同步收口原生设备会话（`status='locked'`）、`apple_account_sessions` / `apple_web_sessions`（撤销并清空凭据）、APS 推送（`disconnected` 并异步断开内存长连）、商店会话（`error`）、能力会话（`revoked`）、自动登录状态（`needs_action` 且清 `demanded_at` / `next_attempt_at`）、SLA 自愈（`manual_required`）、在途 2FA 挑战（`failed`）、待执行任务（`cancelled`）与自动创建排期（停泊至哨兵时间）；服务启动时自动执行存量封禁账号自净，确保历史残留假在线态与旧计划一次清干净。
+  - **全栈防 TOCTOU 在途 worker 复活与人工解封自洽**：为全部会话/APS/能力/投影/邮件同步写入路径补齐 `frozen_locked` 数据库写护栏与持锁复核；在 `writeRiskState` 落实「人工解封单调时间戳防旧冻结倒灌」与「冻结态永久封禁优先覆盖临时限制」双重保证；共享收件遇到主号封禁时精准按 `owner.ID` 归责并跳过无辜成员，健康度回写自动排除封禁账号；在 `fallbackSignInTrustToken` / `previousSession` 中严禁封禁或 `revoked` 会话泄露 `TrustToken`，同时保留未封禁过期账号的免 2FA 复用能力；新增 `EvictLockedAccount` 即时驱逐在途同步/收信协程。
+  - **接口契约与控制台全链路红危态「已封禁」止损**：管理端账号列表、健康度分桶与就绪度接口新增 `locked` 独立终态与 `account_locked` / `risk_state` / `risk_reason_code` / `risk_reason_detail` 字段，封禁账号 `repair_plan` 置空且不暴露恢复操作（同步更新 [docs/openapi.yaml](docs/openapi.yaml)）；前端账号列表（第 6 桶红态「已封禁」与筛选）、行内展开卡、就绪度卡片、Apple 连接面板、家庭/APS/iCloud+ 面板（含弹窗实时监听关闭与动作区隐藏）、SLA 自愈面板及详情页「一键连接」强制 `bypassCache: true` 实时鉴锁，全面移除一切恢复、登录、连通、探测或家庭操作诱导入口。
+- **Docker `web-builder` 跨架构可选原生依赖构建稳定性根治**：
+  - 补齐 `web/package-lock.json` 中全部 12 个 `@rolldown/binding-linux-*` 与 `lightningcss-linux-*` 可选依赖项的 `"libc"` 声明，并在 `Dockerfile` `web-builder` 阶段的 `npm ci` 层增加网络重试参数及 `import('rolldown')` fail-fast 校验，根治多架构/Alpine 构建偶发缺失 `@rolldown/binding-linux-*-musl` 导致 BuildKit 缓存毒化与前端构建失败的问题。
+
+## v0.3.0-rc.15 - 2026-12-28
+
+- **三通道保活瘫痪、原生 HME 无效撞墙与自动创建未达标全面根治**：
+  - **工作号与待机号保活分层隔离 & 零惊群续期**：重构到期续期调度与查询边界（`account_renewal_due.go`、`account_renewal.go`），确保停留在待机态的纯原生主号完全静默零保活风暴，同时让开启自动创建的工作号稳定维持 `apple_account` + `icloud_web` 双通道热态并按计划主动续期，彻底恢复 23 槽/小时双通道稳态产能。
+  - **`keepAliveICloudWebSession` 三阶段并发锁序与原子 CAS 加固**：将网络 `Validate` 完全移至锁外执行，避免保活探活阻塞业务操作；Phase 3 按 `acquireOperation` → `WithAccountLock` 固定锁序短锁复查代次/身份/检查点后再执行数据库级原子 CAS 写回（严格与 `ClearAccountAuth` 串行，防旧内嵌 Account 会话复活），瞬时 DB 读错原样透传不误判为变更，CAS 成功后补齐 `markWebCapabilityReady` 与 `syncAuthoritativeAutoLoginRegion`。
+  - **消除假活 `icloud_web` 撞 `421` 死循环与连接检测误判**：修复点击连接 HME 漏重登假活 `icloud_web`、原生 HME 通道无法建号时的无效撞墙及 `AUTO_CREATE_FAILED` 循环；在 `internal/apple/client.go` 中将 `flags.ShowGCBDTermsNotification` 精准归类为 `AccountAction.Reason = "terms_update"`（保持 `"terms_notice"` 与 `"repair_cookie"` 独立分类），并在 `internal/hmesync/connection.go` 新增 `isTermsUpdateProbeError` 精准分流（排除锁号/账户修复误判，真实条款置 `State = "action_required"`），非 `store.ErrNotFound` 读错直接透传不跳过实探。
+- **`auto` 模式会话过期自愈断点修复与前端诊断时间戳补齐**：
+  - 修复原生通道无 HME 入口而自动回退 `apple_account` / `icloud_web` 创建隐私邮箱时，在提交阶段 `HTTP 401`（`account_channel.go`）、`expireAutoSession`（`create_alias_stages.go`）以及准备阶段发现 `apple_account` 过期并降级给 `icloud_web`（`alias_creation_context.go`）三处漏登记 `demanded_at` 与漏唤醒后台自动重登的问题，并补齐端到端回归测试（`auto_channel_expiry_test.go`）。
+  - 在前端 `client.js`、`RequestAlert.vue` 与 `communityDiag.js` 补齐 `ApiError.occurredAt` 请求失败精确时间戳，消除 502 等错误诊断摘要的时间漂移。
+- **账号列表快捷筛选 & 一体化原地家庭组操作重构**：
+  - **零 N+1 后端组合筛选与 5 场景一键预设**：管理端列表接口新增 `alias_bucket`（`zero` / `under_740` / `full_740`）与 `family_status`（`not_joined` / `organizer_open` / `organizer_full` / `member`）单次查询过滤（`admin_api.go`、`accounts_family_filter_test.go`）；前端账号列表上线 5 个高频场景预设（「未入组 0 邮箱新号」「有空位组织者」「未入组未满 740」「满员 6/6 组织者」等）与独立「隐藏 ≥740」一键开关。
+  - **零切页原地家庭组操作闭环**：表格行内按家庭状态直出精准入口（`拉人(余N)` / `家庭6/6` / `入组` / `家庭`），勾选栏新增「批量入组」，统一唤起 `AccountFamilyQuickDialog.vue` 原地弹窗，在一个窗口内完成筛选并批量拉人（含可逆「全选可拉 ⇄ 取消本筛全选」）、移出满额成员腾位、建组/入组、原地退组换组与遇 2FA 原地核验（支持本机 6 位码一键填入/短信码/跳过继续），并通过 1440px / 1024px / 390px 全视口零溢出及视觉验收。
+
+## v0.3.0-rc.14 - 2026-12-28
+
+- **App Store 实时余额刷新与真实 DOM / DSID 防串号解析根治**：
+  - 修复点击「刷新套餐」或「刷新订阅与报价」时账号商店余额停留在旧缓存值的问题：新增 `internal/applenative/store_balance.go`（`FetchStoreAccountBalance`）并接入 `icloud_plus.go` 实时刷新流程，在每次刷新套餐/订阅报价时同步拉取 App Store 实时账户余额并原子回写落库，随后二次读取直接命中最新缓存。
+  - 针对 Apple 真实 `accountSummary` 页面结构完成深度解析加固：精确锚定 `#apple-id-account` 与 `account-credit` DOM 节点，落实隐藏子树全链路剪枝与 Unicode CSS 空白字符剥离，彻底解决真实页面文本嵌套导致的余额误解析与 `$0.00` 脏值覆写；引入 **DSID 优先、规范化 Apple ID 兜底**的跨账号守卫，兼容国区/外区别名账号并杜绝串号落库，零余额（如 `¥0.00` / `$0.00`）与非零余额（如 `$19.02`）均可准确同步。
+- **家庭拉入子号 / 子号主动加入 HTTP 401 修复与全协议上游对齐**：
+  - 根治家庭共享拉入子号、子号主动加入以及家庭成员变更链路中的认证令牌/请求头异常导致的 HTTP `401` 失败，补齐家庭读写与成员变更全链路回归测试（`pkg_b_family_regression_test.go`）。
+  - 完成全协议漏洞自查与 Apple 上游协议对齐：统一升级虚拟设备指纹与协议参数至 macOS 15.3.2 规范（覆盖 `device_persona.go`、`device_presets.go`、`gsa_device.go`、`delegate.go`、`aps_client.go`、`hme.go`、`mail.go`、`store_giftcard.go`、`store_ncsub.go`、`store_purchase.go`、`store_session.go` 及 `internal/apple/webmail.go`），修复多处协议头、边界状态与错误归一化缺陷（`pkg_b_protocol_regression_test.go`）。
+- **防封运行机制、调度惊群与孤儿状态全链路根治**：
+  - **拆除多账号续期共振惊群**：为后台 `native_session_renewal` 作业重构离散抖动排程，打散全库主号集中扎堆向 Apple 发起会话续期的峰值波次。
+  - **收敛 `device_registration` 重试风暴与单错双记**：为失败的设备注册作业引入 6 小时冷却退避，消除单次上游异常被多层调用栈重复记录导致误触发风控升级的问题。
+  - **删号彻底清理、孤儿熔断器净化与风控审计闭环**：补全删除账号时的遗留任务/状态/设备关联清理（`service_cleanup.go`），启动阶段自动净化 `egress_breaker_states` 孤儿熔断记录，并打通异常事件风控审计落库闭环（`runtime_antiban_rc14_test.go`）。
+- **PostgreSQL 在线 DDL 死锁幂等根治（Schema Rev 43）**：
+  - 重构在线 Schema 迁移锁策略与幂等守卫（`migrate.go`、`migration_registry.go`、`apple_native_migrate.go`），推进数据库至 **Rev 43**（`schema_runtime_guard_v1`），彻底消除带量升级期间在线 DDL 与热路径任务争抢表锁引发的死锁风险，并优化运行时任务、防封扩展与存储层读写 SQL（`pkg_d_rc14_test.go`）。
+
+## v0.3.0-rc.13 - 2026-12-27
+
+- **一键连接商店协议根治与登录后全态商店余额展示**：
+  - **彻底根治 `STORE_UPSTREAM_REJECTED`（`204/301/403/404/503`、`originating_system=""`）**：定位并根治双重协议根因——（1）修复 Apple Commerce Shield 对缺少末尾 `/` 的 `/WebObjects/MZFinance.woa/wa/authenticate` 路径直接边缘拦截，在 `normalizeStoreAuthEndpoint`、默认 `storeLoginURL`、Bag 拉取、框架状态恢复、礼品卡 Bag 缓存与 30x 重定向全入口统一补齐末尾 `/` 并检测归一化后的重定向环，彻底移除死亡 `/auth/v1/native/fast/` 204 兼容路径与 `compatibilityGUID`；（2）实证定位 Apple Daiquiri 边缘黑洞为返回 `Connection: keep-alive` 的**连接级粘性黑洞**（同一毒 TCP/TLS 连接复用 100% 持续撞黑洞，丢弃重拨全新连接即穿透），新增 `NewIsolatedHTTP1Transport` / `NewFreshEdgeRetryTransport` 将 `StoreClient` 隔离至独立非共享 HTTP/1.1 Safari uTLS 连接池（绝不污染账号共享池），并在 `isStoreEdgeShieldResponse` 触发 `edge_retry` 时同步驱逐毒 TCP/TLS 连接并轮换全新连接（同步支持 Sidecar OpenSSL `account_key` 代际轮换 `<= 128` 字节）；将共享发送预算微调至 `storeAuthMaxSends = 5` 以覆盖 `buy -> 302 -> pXX-buy` 双跳加独立重拨余量（严禁重发 502/504/429/`Retry-After`/源站头/JSON/plist，2FA 阶段严禁重发 403/404/500/503），每次重发刷新 Anisette OTP 与 SAP 签名，并通过 `readOnlyCookieJar` 阻断边缘错误响应 `Set-Cookie` 毒化会话 Jar。
+  - **全态 App Store 余额采集、原子 CAS 持久化与控制台展示**：登录认证响应解析支持顶层与 `accountInfo.creditDisplay` 回退（不被顶层空占位遮蔽）、覆盖多币种规范零余额格式化（`FormatStoreZeroBalance` / `NormalizeStoreBalanceDisplay` / `IsStoreZeroBalance`），并在礼品卡预检与兑换成功后实时回写余额快照；服务端新增 `SaveAppleStoreFrameworkStateIfMatch` 数据库层原子 CAS（按 `account_id`/`apple_id`/`status='authenticated'`/`guid`/`encrypted_payload` 原子更新且绝不触碰 `updated_at`）并将无 2FA 登录落盘纳入 `withAccountLock`，按观测时间戳合并保留较新余额；`refreshLatestStoreSession` 在单飞刷新后同步最新商店状态并在 `ErrNotFound` 或 `AppleID` 失配时统一清零残留 `expired`/错误码/余额与可用动作；全部 `PlusOverview`/礼品卡/商店验证入口升级为 `enterLifecycleContext` 消除关服自锁死锁。前端支持有余额、0 余额显式标注「无余额」、老会话「待同步」与断连清零 4 态展示，覆盖面板顶部标签、账单摘要、套餐卡片、商店详情弹窗与登录成功提示，并同步更新 [docs/openapi.yaml](docs/openapi.yaml)。
+- **弹性无封顶高并发与 Apple 生态和谐架构**：
+  - **外部请求弹性承载与内部极简低噪对接 Apple**：新增基于 AIMD/动态并发的自适应限流器（`adaptive_limiter.go`）与无惊群邮箱池限流（`public_ratelimit.go`），重构邮箱池领取为智能打散选号器（`pool_account_picker.go` + 复合部分索引迁移 `pool_members_account_migrate.go`）消除大并发下的假空池、热点账号扎堆与扫表放大；新增 `mailbox_hot_cache` 零 DB 读热路径与批量提交合批（`pool_commit_batch.go`），在零读写风暴的前提下大幅拉升外部并发吞吐上限。
+  - **IMAP IDLE 实时推送三态与出口冷连平滑节拍**：重构 `active_receiver` 为三态弹性模型（闲置休眠 / IDLE 实时推送 / 活跃按需收信）并落实版本跳读与 3m 兜底防空扫；引入按代理出口隔离的 IMAP 冷连平滑节拍器（`egress_pacer.go`）与连接池 LRU 复用（`connection_pool.go`），确保外部请求无论如何突增，对 Apple 仅维持少量稳态长连接与平滑冷连，避免触发风控限流。
+- **真实高并发任务缺陷全栈修复**：
+  - 修复真实取件任务压测中暴露的 IMAP 读超时自愈（`archive_fetcher_v2.go`）、IDLE 断线退避自愈与预热（`idle_watcher.go`）、HTTP 冷连预算与预热接线（`pool.go`/`alias_demand.go`）、新增主号 Onboard 与 APS 审批边界缺陷（`device_onboard.go`/`aps_service.go`）及批量防封事件合并记账（`antiban_guard.go`）；同步修复 Go 工具链 CI 版本对齐与全仓并发竞态测试稳定性。
+
 ## v0.3.0-rc.12 - 2026-12-27
 
 - **10x～50x 规模 PostgreSQL 扩展性彻底根治、零关联扫表与 HOT `fillfactor` 治理**：

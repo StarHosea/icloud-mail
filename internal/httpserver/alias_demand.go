@@ -39,7 +39,7 @@ func (s *Server) legacyStore() legacyMailStore {
 
 // demandMailboxSyncBudget caps foreground on-demand IMAP refresh latency so
 // upstream stalls degrade cleanly instead of holding HTTP requests open.
-var demandMailboxSyncBudget = 8 * time.Second
+var demandMailboxSyncBudget = 20 * time.Second
 
 func withDemandSyncBudget(parent context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
 	if budget <= 0 {
@@ -111,7 +111,10 @@ func (s *Server) refreshDemandOTPMailbox(c *gin.Context, binding domain.MailboxB
 		budget = mail.LiveReadTimeout
 	}
 	return s.refreshDemandMailboxWithReload(c, binding, budget, func(c *gin.Context, binding domain.MailboxBinding) (domain.MailboxBinding, bool) {
-		current, err := s.store.GetMailboxPickupIdentityByAPIKeyHash(c.Request.Context(), binding.Alias.APIKeyHash)
+		current, err := s.store.GetMailboxPickupIdentityByAPIKeyHashWithColdGate(c.Request.Context(), binding.Alias.APIKeyHash, s.coldAuthGateFunc(c))
+		if s.writeColdAuthError(c, err) {
+			return domain.MailboxBinding{}, false
+		}
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已更新或邮箱已停用")

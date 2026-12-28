@@ -138,6 +138,7 @@ type DelegateV2Input struct {
 	NACPlatformUUID       string
 	NACReason             string
 	NACSource             string
+	RefreshHeaders        func(context.Context) (map[string]string, error)
 	RefreshNAC            func(context.Context) ([]byte, error)
 	RefreshNACAttestation func(context.Context) (*SidecarNACAttestation, error)
 	CookieJar             http.CookieJar
@@ -673,6 +674,7 @@ type delegateModeSpec struct {
 	cookieJar             http.CookieJar
 	headers               map[string]string
 	headerSource          func(context.Context) (map[string]string, error)
+	refreshHeaders        func(context.Context) (map[string]string, error)
 	email                 string
 	altDSID               string
 	pet                   string
@@ -709,6 +711,7 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 	defer closeIdleIfUnpooled(client, spec.transport)
 
 	needNAC := len(spec.nacValidation) > 0
+	activeHeaders := spec.headers
 	activeNAC := spec.nacValidation
 	activeModel := spec.nacProductName
 	activeOSBuild := spec.nacOSBuild
@@ -725,6 +728,18 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 			continue
 		}
 		tried[origin] = true
+		if idx > 0 && spec.headerSource == nil && spec.refreshHeaders != nil {
+			freshHeaders, hErr := spec.refreshHeaders(ctx)
+			if hErr != nil {
+				if ctx.Err() != nil {
+					return DelegateTokens{}, ctx.Err()
+				}
+				return DelegateTokens{}, PreferDelegateError(lastErr, fmt.Errorf("%w: %s_anisette_refresh_failed", ErrUpstreamService, spec.errPrefix))
+			}
+			if len(freshHeaders) > 0 {
+				activeHeaders = mergeFreshAnisetteIntoHeaders(spec.headers, freshHeaders)
+			}
+		}
 		if idx > 0 && needNAC {
 			activeNAC = nil
 			if spec.refreshNACAttestation != nil {
@@ -761,7 +776,7 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 			}
 		}
 		china := strings.HasSuffix(origin, ".icloud.com.cn")
-		requestHeaders, err := freshNativeRequestHeaders(ctx, spec.headers, spec.headerSource)
+		requestHeaders, err := freshNativeRequestHeaders(ctx, activeHeaders, spec.headerSource)
 		if err != nil {
 			return DelegateTokens{}, err
 		}
@@ -919,12 +934,15 @@ func LoginDelegatesWithRegion(ctx context.Context, transport http.RoundTripper, 
 		region:       region,
 		country:      country,
 		buildRequest: func(ctx context.Context, st delegateAttemptState) (*http.Request, []byte, error) {
-			headers := st.headers
+			effectiveHeaders := st.headers
+			if effectiveHeaders == nil {
+				effectiveHeaders = headers
+			}
 			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, st.origin+"/setup/iosbuddy/loginDelegates", bytes.NewReader(payload))
 			if reqErr != nil {
 				return nil, nil, ErrUpstreamService
 			}
-			for key, value := range headers {
+			for key, value := range effectiveHeaders {
 				if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "Cookie") || strings.EqualFold(key, "Content-Type") || strings.EqualFold(key, "Content-Length") || strings.EqualFold(key, "Origin") || strings.EqualFold(key, "Referer") {
 					continue
 				}
@@ -934,16 +952,16 @@ func LoginDelegatesWithRegion(ctx context.Context, transport http.RoundTripper, 
 				req.Header.Set(key, value)
 			}
 			for _, pair := range [][2]string{{"X-Apple-MD", "X-Apple-I-MD"}, {"X-Apple-MD-M", "X-Apple-I-MD-M"}, {"X-Apple-MD-RINFO", "X-Apple-I-MD-RINFO"}} {
-				if value := lookupFamilyHeader(headers, pair[0]); value != "" {
+				if value := lookupFamilyHeader(effectiveHeaders, pair[0]); value != "" {
 					req.Header.Set(pair[0], value)
-				} else if value := lookupFamilyHeader(headers, pair[1]); value != "" {
+				} else if value := lookupFamilyHeader(effectiveHeaders, pair[1]); value != "" {
 					req.Header.Set(pair[0], value)
 				}
 			}
-			if ci := normalizeGSAClientInfo(lookupFamilyHeader(headers, "X-Mme-Client-Info")); ci != "" {
+			if ci := normalizeGSAClientInfo(lookupFamilyHeader(effectiveHeaders, "X-Mme-Client-Info")); ci != "" {
 				req.Header.Set("X-MMe-Client-Info", ci)
 			}
-			req.Header.Set("User-Agent", nativeMailUserAgent(headers))
+			req.Header.Set("User-Agent", nativeMailUserAgent(effectiveHeaders))
 			req.Header.Set("Content-Type", "text/plist")
 			req.Header.Set("Accept-Encoding", "gzip")
 			req.Header.Set("X-Apple-ADSID", altDSID)
@@ -964,14 +982,14 @@ func LoginDelegatesWithRegion(ctx context.Context, transport http.RoundTripper, 
 				}
 				_, defaultLang, defaultLocale, _, _ := CountryLocaleDefaults(normCountry)
 				if req.Header.Get("X-MMe-Language") == "" {
-					if lang := primaryLanguage(lookupFamilyHeader(headers, "Accept-Language")); lang != "" {
+					if lang := primaryLanguage(lookupFamilyHeader(effectiveHeaders, "Accept-Language")); lang != "" {
 						req.Header.Set("X-MMe-Language", lang)
 					} else {
 						req.Header.Set("X-MMe-Language", defaultLang)
 					}
 				}
 				if req.Header.Get("X-Apple-I-Locale") == "" {
-					if loc := lookupFamilyHeader(headers, "X-Apple-Locale"); loc != "" {
+					if loc := lookupFamilyHeader(effectiveHeaders, "X-Apple-Locale"); loc != "" {
 						req.Header.Set("X-Apple-I-Locale", loc)
 					} else {
 						req.Header.Set("X-Apple-I-Locale", defaultLocale)
@@ -1035,8 +1053,11 @@ func ensureTermsAcceptedCookie(jar http.CookieJar, req *http.Request) {
 }
 
 func applyMacDelegateCommonHeaders(req *http.Request, input DelegateV2Input, st delegateAttemptState, altDSID, email, pet, clientInfoApp string, setLoggedInHeader bool) {
-	input.Headers = st.headers
-	applyNativeAnisetteAndDeviceHeaders(req, input.Headers, input.DeviceID, clientInfoApp, st.china)
+	effectiveHeaders := st.headers
+	if effectiveHeaders == nil {
+		effectiveHeaders = input.Headers
+	}
+	applyNativeAnisetteAndDeviceHeaders(req, effectiveHeaders, input.DeviceID, clientInfoApp, st.china)
 	req.Header.Set("Content-Type", "text/plist")
 	req.Header.Set("Accept-Encoding", "gzip")
 	req.Header.Set("X-Apple-ADSID", altDSID)
@@ -1056,7 +1077,7 @@ func applyMacDelegateCommonHeaders(req *http.Request, input DelegateV2Input, st 
 			applyAlignedNACPlatformUUID(req, st.platformUUID)
 		}
 	}
-	req.Header.Set("User-Agent", delegateHelperUserAgent(req.Header.Get("X-MMe-Client-Info"), input.Headers, st.osBuild))
+	req.Header.Set("User-Agent", delegateHelperUserAgent(req.Header.Get("X-MMe-Client-Info"), effectiveHeaders, st.osBuild))
 	req.SetBasicAuth(email, pet)
 }
 
@@ -1069,6 +1090,7 @@ func newMacDelegateModeSpec(errPrefix string, input DelegateV2Input, buildReques
 		cookieJar:             input.CookieJar,
 		headers:               input.Headers,
 		headerSource:          input.HeaderSource,
+		refreshHeaders:        input.RefreshHeaders,
 		email:                 strings.TrimSpace(input.Email),
 		altDSID:               strings.TrimSpace(input.AltDSID),
 		pet:                   strings.TrimSpace(input.PET),
@@ -1136,11 +1158,15 @@ func LoginDelegatesV2(ctx context.Context, input DelegateV2Input) (DelegateToken
 	}
 
 	return loginDelegates(ctx, newMacDelegateModeSpec("delegate_v2", input, func(ctx context.Context, st delegateAttemptState) (*http.Request, []byte, error) {
+		effectiveHeaders := st.headers
+		if effectiveHeaders == nil {
+			effectiveHeaders = input.Headers
+		}
 		lang := strings.TrimSpace(input.Language)
 		if lang == "" {
 			if st.china {
 				lang = "zh-CN"
-			} else if explicit := primaryLanguage(lookupFamilyHeader(input.Headers, "Accept-Language")); explicit != "" {
+			} else if explicit := primaryLanguage(lookupFamilyHeader(effectiveHeaders, "Accept-Language")); explicit != "" {
 				lang = explicit
 			} else if normCountry := normalizeDelegateCountry(country); isISO2Country(normCountry) {
 				_, lang, _, _, _ = CountryLocaleDefaults(normCountry)

@@ -99,6 +99,8 @@ type Service struct {
 	closeMu                 closeMutex
 	closed                  bool
 	challengeMu             sync.Mutex
+	bgCtx                   context.Context
+	bgCancel                context.CancelFunc
 	challenges              challengeRegistry[*nativeChallenge]
 	addChallenges           challengeRegistry[*memberAddChallenge]
 	storeChallenges         challengeRegistry[*storeChallenge]
@@ -258,6 +260,10 @@ func New(repo Repository, cipher *secure.Cipher, cfg config.Config, headers Head
 }
 
 type NativeStatus struct {
+	AccountLocked     bool       `json:"account_locked"`
+	RiskState         string     `json:"risk_state,omitempty"`
+	RiskReasonCode    string     `json:"risk_reason_code,omitempty"`
+	RiskReasonDetail  string     `json:"risk_reason_detail,omitempty"`
 	Configured        bool       `json:"configured"`
 	AnisetteReady     bool       `json:"anisette_ready"`
 	Provider          string     `json:"provider"`
@@ -333,6 +339,10 @@ func nativeSessionHasDeviceCredentials(secrets domain.NativeSessionSecrets) bool
 }
 
 func (s *Service) GetAccountNativeStatus(ctx context.Context, accountID int64) (NativeStatus, error) {
+	risk, err := s.AccountRiskState(ctx, accountID)
+	if err != nil {
+		return NativeStatus{}, err
+	}
 	account, err := s.repo.GetAccount(ctx, accountID)
 	if err != nil {
 		return NativeStatus{}, err
@@ -343,12 +353,19 @@ func (s *Service) GetAccountNativeStatus(ctx context.Context, accountID int64) (
 		defaultProvider = "sidecar_adi"
 	}
 	status := NativeStatus{
-		Configured:       configured,
-		AnisetteReady:    configured && (s.headers != nil || s.sidecar != nil),
-		Status:           "login_required",
-		Provider:         defaultProvider,
-		HasSavedPassword: s.hasSavedAccountPassword(ctx, account),
+		RiskState: risk.State, RiskReasonCode: risk.ReasonCode, RiskReasonDetail: risk.ReasonDetail,
+		Configured:    configured,
+		AnisetteReady: configured && (s.headers != nil || s.sidecar != nil),
+		Status:        "login_required",
+		Provider:      defaultProvider,
 	}
+	if risk.State == domain.RiskStateFrozenLocked {
+		status.Status = "locked"
+		status.AccountLocked = true
+		status.LastErrorCode = "APPLE_ACCOUNT_LOCKED"
+		return status, nil
+	}
+	status.HasSavedPassword = s.hasSavedAccountPassword(ctx, account)
 	if device, err := s.repo.GetNativeDevice(ctx, accountID); err == nil {
 		status.Provider = device.Provider
 		status.DeviceIDHash = device.DeviceIDHash
@@ -1099,6 +1116,7 @@ type familyConnection struct {
 	device           domain.NativeDeviceSecrets
 	transport        *http.Transport
 	pooledTransport  bool
+	rootCheckpoint   bool
 	client           *applenative.FamilyClient
 	creds            applenative.FamilyCredentials
 	secrets          domain.NativeSessionSecrets
@@ -1158,6 +1176,10 @@ func (c *familyConnection) close() {
 }
 
 func (s *Service) openFamily(ctx context.Context, accountID int64) (*familyConnection, error) {
+	return s.openFamilyWithOptions(ctx, accountID, false)
+}
+
+func (s *Service) openFamilyWithOptions(ctx context.Context, accountID int64, allowRootCheckpoint bool) (*familyConnection, error) {
 	account, err := s.repo.GetAccount(ctx, accountID)
 	if err != nil {
 		return nil, err
@@ -1175,14 +1197,34 @@ func (s *Service) openFamily(ctx context.Context, accountID int64) (*familyConne
 	if err != nil {
 		return nil, err
 	}
-	if session.Status != "authenticated" && session.Status != "expired" || !strings.EqualFold(session.AppleID, accountAppleLoginID(account)) {
+	if s.cipher == nil {
 		return nil, ErrAuthRequired
 	}
-	if session.Status == "expired" && session.SessionCiphertext == "" {
-		return nil, applenative.ErrNativeSessionExpired
-	}
-	credentials, err := s.cipher.DecryptNativeSession(accountID, session.SessionCiphertext, accountAppleLoginID(account))
-	if err != nil || !strings.EqualFold(credentials.AppleID, accountAppleLoginID(account)) {
+	loginID := accountAppleLoginID(account)
+	var (
+		credentials    domain.NativeSessionSecrets
+		rootCheckpoint bool
+	)
+	switch {
+	case (session.Status == "authenticated" || session.Status == "expired") && strings.EqualFold(session.AppleID, loginID):
+		if session.Status == "expired" && session.SessionCiphertext == "" {
+			return nil, applenative.ErrNativeSessionExpired
+		}
+		credentials, err = s.cipher.DecryptNativeSession(accountID, session.SessionCiphertext, loginID)
+		if err != nil || !strings.EqualFold(credentials.AppleID, loginID) {
+			return nil, ErrAuthRequired
+		}
+	case allowRootCheckpoint &&
+		session.Status == "delegate_failed" &&
+		session.LastErrorCode == "ROOT_CHECKPOINT_PENDING" &&
+		strings.EqualFold(session.AppleID, loginID) &&
+		session.SessionCiphertext != "":
+		credentials, err = s.cipher.DecryptNativeCheckpoint(accountID, session.SessionCiphertext, loginID)
+		if err != nil || !strings.EqualFold(credentials.AppleID, loginID) {
+			return nil, ErrAuthRequired
+		}
+		rootCheckpoint = true
+	default:
 		return nil, ErrAuthRequired
 	}
 	device, err := s.repo.GetNativeDevice(ctx, accountID)
@@ -1260,7 +1302,7 @@ func (s *Service) openFamily(ctx context.Context, accountID int64) (*familyConne
 	}
 	client.SeedAnisetteCache(headers, s.now())
 	return &familyConnection{
-		account: account, session: session, deviceCiphertext: device.DeviceCiphertext, device: identity, transport: transport, pooledTransport: pooled, secrets: credentials,
+		account: account, session: session, deviceCiphertext: device.DeviceCiphertext, device: identity, transport: transport, pooledTransport: pooled, rootCheckpoint: rootCheckpoint, secrets: credentials,
 		client: client,
 		creds: applenative.FamilyCredentials{
 			AppleID: credentials.AppleID, ADSID: credentials.ADSID, DSID: credentials.DSID,

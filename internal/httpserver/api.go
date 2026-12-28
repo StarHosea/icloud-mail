@@ -69,6 +69,9 @@ func (s *Server) otpHistory(c *gin.Context) {
 	}
 	waitCtx := c.Request.Context()
 	if reqCtx.WaitDuration > 0 {
+		if s.armAccount != nil && binding.Account.ID > 0 {
+			s.armAccount(binding.Account.ID, max(90*time.Second, reqCtx.WaitDuration*2))
+		}
 		var cancel context.CancelFunc
 		waitCtx, cancel = context.WithTimeout(waitCtx, reqCtx.WaitDuration)
 		defer cancel()
@@ -85,6 +88,7 @@ func (s *Server) otpHistory(c *gin.Context) {
 				return
 			}
 		}
+		var lastClosedChanged <-chan struct{}
 		for {
 			if c.Request.Context().Err() != nil {
 				return
@@ -93,23 +97,44 @@ func (s *Server) otpHistory(c *gin.Context) {
 			var nextCheck time.Duration
 			if waitCtx.Err() == nil {
 				changed, nextCheck = s.mailboxChanges(binding.Account.ID)
+				if changed != nil && changed == lastClosedChanged {
+					changed = nil
+				}
 			}
 			if s.writeOTPHistoryIfReady(c, reqCtx, changed == nil) {
 				return
 			}
 			timer := time.NewTimer(max(nextCheck, 50*time.Millisecond))
+			resume := s.suspendPickupExecutionSlot(c)
+			wokeByChange := false
 			select {
 			case <-waitCtx.Done():
-				timer.Stop()
-				if c.Request.Context().Err() == nil {
-					s.writeOTPHistoryIfReady(c, reqCtx, true)
-				}
-				return
 			case <-changed:
+				wokeByChange = true
+				lastClosedChanged = changed
 			case <-timer.C:
 			}
-			timer.Stop()
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 			if waitCtx.Err() != nil {
+				if c.Request.Context().Err() != nil {
+					return
+				}
+				if !s.resumePickupExecutionSlot(c, resume) {
+					return
+				}
+				continue
+			}
+			if !s.resumePickupExecutionSlot(c, resume) {
+				return
+			}
+			if wokeByChange {
+				// A mailbox change already committed to the archive; re-read directly
+				// instead of triggering a redundant demand sync storm.
 				continue
 			}
 			if err := s.syncDemandMailbox(waitCtx, binding.Alias.ID, binding.Account.ID); err != nil {
@@ -147,7 +172,10 @@ func (s *Server) writeOTPHistoryIfReady(c *gin.Context, reqCtx otpRequestContext
 		reqCtx.Filter.ProjectSenderFilter = project.SenderFilter
 		reqCtx.Filter.ProjectSubjectFilter = project.SubjectFilter
 	}
-	current, err := s.store.GetMailboxPickupIdentityByAPIKeyHash(c.Request.Context(), reqCtx.Binding.Alias.APIKeyHash)
+	current, err := s.store.GetMailboxPickupIdentityByAPIKeyHashWithColdGate(c.Request.Context(), reqCtx.Binding.Alias.APIKeyHash, s.coldAuthGateFunc(c))
+	if s.writeColdAuthError(c, err) {
+		return true
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "邮箱凭据已更新或邮箱已停用")
@@ -261,17 +289,18 @@ func (s *Server) authenticateOTPRequest(c *gin.Context) (otpRequestContext, bool
 		pickupScope string
 		err         error
 	)
+	coldGate := s.coldAuthGateFunc(c)
 	if authorization != "" {
 		scheme, token, found := strings.Cut(authorization, " ")
 		if !found || !strings.EqualFold(scheme, "Bearer") || !validAPIKey(token) || strings.Contains(token, " ") {
 			s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "API Key 无效")
 			return otpRequestContext{}, false
 		}
-		binding, err = s.store.GetMailboxIdentityByAPIKeyHash(c.Request.Context(), secure.HashToken(token))
+		binding, err = s.store.GetMailboxIdentityByAPIKeyHashWithColdGate(c.Request.Context(), secure.HashToken(token), coldGate)
 	} else if len(queryTokens) == 1 {
 		token := queryTokens[0]
 		if aliasID, clientID, isProjectToken := secure.ProjectOTPTokenIdentity(token); isProjectToken {
-			binding, err = s.store.GetMailboxPickupIdentityByAliasID(c.Request.Context(), aliasID)
+			binding, err = s.store.GetMailboxPickupIdentityByAliasIDWithColdGate(c.Request.Context(), aliasID, coldGate)
 			switch {
 			case err != nil:
 				// Keep the database error distinct from an invalid derived token.
@@ -289,7 +318,7 @@ func (s *Server) authenticateOTPRequest(c *gin.Context) (otpRequestContext, bool
 			if !candidate {
 				err = store.ErrNotFound
 			} else {
-				binding, err = s.store.GetMailboxPickupIdentityByAliasID(c.Request.Context(), aliasID)
+				binding, err = s.store.GetMailboxPickupIdentityByAliasIDWithColdGate(c.Request.Context(), aliasID, coldGate)
 				switch {
 				case err != nil:
 					// Keep the database error distinct from an invalid derived token.
@@ -302,6 +331,9 @@ func (s *Server) authenticateOTPRequest(c *gin.Context) (otpRequestContext, bool
 		}
 	} else {
 		err = store.ErrNotFound
+	}
+	if s.writeColdAuthError(c, err) {
+		return otpRequestContext{}, false
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		s.writeAPIError(c, http.StatusUnauthorized, "INVALID_API_KEY", "API Key 无效")
