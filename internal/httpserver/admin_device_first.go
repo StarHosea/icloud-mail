@@ -502,6 +502,9 @@ func (s *Server) auditChallengeResolution(c *gin.Context, row store.AuthChalleng
 }
 
 func (s *Server) writeDeviceFirstError(c *gin.Context, err error) {
+	if writeNativeAuthCompletionPending(c, err) {
+		return
+	}
 	if writePoolConflict(c, err) {
 		return
 	}

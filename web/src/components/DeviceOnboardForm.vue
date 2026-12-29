@@ -283,7 +283,7 @@
         <div class="form-actions">
           <el-button :disabled="submitting" @click="goDetail">{{ tt("稍后在详情页完成", "Finish Later in Details") }}</el-button>
           <el-button type="primary" :loading="submitting" @click="verifyMethod === 'circle' ? submitCircle() : submitVerify()">
-            {{ verifyMethod === "circle" ? tt("提交配对码", "Submit Pairing Code") : tt("完成验证并上线", "Verify & Activate") }}
+            {{ error?.code === "NATIVE_AUTH_COMPLETION_PENDING" ? tt("重试完成接入", "Retry Setup") : verifyMethod === "circle" ? tt("提交配对码", "Submit Pairing Code") : tt("完成验证并上线", "Verify & Activate") }}
           </el-button>
         </div>
       </el-form>

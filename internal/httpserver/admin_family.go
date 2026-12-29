@@ -1128,6 +1128,9 @@ func (s *Server) writeAppleAntiBanError(c *gin.Context, scope string, err error)
 }
 
 func (s *Server) writeAppleOperationError(c *gin.Context, scope string, err error) {
+	if writeNativeAuthCompletionPending(c, err) {
+		return
+	}
 	var precond *applenative.FamilyPreconditionError
 	if errors.As(err, &precond) && precond != nil {
 		msg, details := familyPreconditionDetailsAndMessage(precond)

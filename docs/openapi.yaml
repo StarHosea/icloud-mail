@@ -5133,6 +5133,7 @@ paths:
       tags: [Apple Device]
       operationId: verifyAdminDeviceOnboard
       summary: 完成设备接入验证并保存加密资料
+      description: 验证码通过后若后续 Apple 服务暂时失败，返回 NATIVE_AUTH_COMPLETION_PENDING；在挑战仍有效时可使用同一 challenge_id 重试，服务会跳过已通过的验证码校验。
       security: [{adminSession: []}]
       parameters:
         - {$ref: '#/components/parameters/AdminAccountID'}
@@ -5154,6 +5155,7 @@ paths:
         '200': {description: 'data 包含 account、status、readiness 和 steps'}
         '410': {description: APPLE_CHALLENGE_EXPIRED}
         '422': {description: INVALID_VERIFICATION_CODE}
+        '503': {description: 'NATIVE_AUTH_COMPLETION_PENDING：验证码已通过且验证会话已保留，details.verification_completed 和 details.retry_without_new_code 均为 true；使用同一挑战重试完成接入，无需重新获取验证码。'}
   /api/v1/accounts/{id}/readiness:
     servers: *icloudPlusAdminServers
     get:

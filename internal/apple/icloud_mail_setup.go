@@ -116,9 +116,7 @@ func parseTermsVersion(raw json.RawMessage) (int, error) {
 func (op *operation) fetchICloudTerms(ctx context.Context, locale string) (ICloudTermsInfo, error) {
 	var info ICloudTermsInfo
 	locale = normalizeTermsLocaleForSession(locale, op.sessionRegion(), op.sessionCountryCode())
-	response, targetURL, err := op.requestSetupAction(ctx, "get iCloud terms", op.currentSetupBase(), "getTerms", op.setupQuery(), false, func() ([]byte, error) {
-		return json.Marshal(map[string]string{"locale": locale})
-	})
+	response, targetURL, err := op.requestICloudTerms(ctx, locale)
 	if err != nil {
 		return info, err
 	}
@@ -193,6 +191,32 @@ func (op *operation) fetchICloudTerms(ctx context.Context, locale string) (IClou
 		RequireApplePrivacy: requireApple,
 	}
 	return info, nil
+}
+
+// getTerms is a read despite using POST. Retry it once on a transient failure,
+// sharing the original request budget; never replay repairDone or acceptance.
+func (op *operation) requestICloudTerms(ctx context.Context, locale string) (responseData, string, error) {
+	budgetCtx, cancel := context.WithTimeout(ctx, op.owner.timeout)
+	defer cancel()
+	var response responseData
+	var target string
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		attemptCtx, stop := context.WithTimeout(budgetCtx, op.owner.timeout/2)
+		response, target, err = op.requestSetupAction(attemptCtx, "get iCloud terms", op.currentSetupBase(), "getTerms", op.setupQuery(), false, func() ([]byte, error) {
+			return json.Marshal(map[string]string{"locale": locale})
+		})
+		stop()
+		transient := err != nil && (errors.Is(err, context.DeadlineExceeded) || isTransientAppleTransportError(err))
+		if err == nil && parseRetryAfter(response.header.Get("Retry-After"), time.Now()) <= 0 {
+			transient = response.status == http.StatusBadGateway || response.status == http.StatusServiceUnavailable || response.status == http.StatusGatewayTimeout
+		}
+		if attempt != 0 || !transient || budgetCtx.Err() != nil {
+			return response, target, err
+		}
+		op.http.CloseIdleConnections()
+	}
+	return response, target, err
 }
 
 func buildRepairDonePayload(_ Session, info ICloudTermsInfo) map[string]any {

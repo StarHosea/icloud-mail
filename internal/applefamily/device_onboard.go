@@ -384,6 +384,9 @@ func (s *Service) VerifyDeviceOnboard(ctx context.Context, accountID, adminID in
 		}
 		result, err = s.finishDeviceOnboardWithWarning(ctx, accountID, adminID, summary.DeviceName, authRes.MailboxBootstrapWarning, row.DeviceGeneration)
 		if err != nil {
+			if retryableNativeCompletionError(err) {
+				return errors.Join(ErrNativeAuthCompletionPending, err)
+			}
 			return err
 		}
 		applyOnboardMailboxBootstrapWarning(&result, authRes.MailboxBootstrapWarning)

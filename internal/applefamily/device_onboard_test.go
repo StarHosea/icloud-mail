@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"icloud-api/internal/apple"
 	"icloud-api/internal/applenative"
 	"icloud-api/internal/config"
 	"icloud-api/internal/domain"
@@ -586,7 +587,7 @@ func seedCandidateOnboardAccount(t *testing.T, ctx context.Context, repo *liveDT
 func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 
-	runPath := func(t *testing.T, viaVerifyNativeCode bool) {
+	runPath := func(t *testing.T, viaVerifyNativeCode, failCompletionOnce bool) {
 		t.Helper()
 		ctx := context.Background()
 		svc, repo, cipher, _ := newOnboardTestEnv(t, now)
@@ -608,9 +609,12 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 		const okPlist = `<plist version="1.0"><dict><key>Response</key><dict><key>Status</key><dict><key>ec</key><integer>0</integer></dict></dict></dict></plist>`
 
 		var postdataCalls atomic.Int32
+		var verifyCalls atomic.Int32
+		completionUnavailable := failCompletionOnce
 		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			switch r.URL.Path {
 			case "/grandslam/GsService2/validate":
+				verifyCalls.Add(1)
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{},
@@ -651,6 +655,9 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 			t.Fatalf("familyTransport: %v", err)
 		}
 		client := applenative.NewGSAClient(svc.familyHTTPTransport(tr), 5*time.Second, func(context.Context) (map[string]string, error) {
+			if completionUnavailable && verifyCalls.Load() > 0 {
+				return nil, &apple.Error{Op: "get iCloud terms", Kind: apple.ErrService, Err: context.DeadlineExceeded}
+			}
 			return map[string]string{
 				"X-Apple-I-MD":    "otp-d1",
 				"X-Apple-I-MD-M":  "mid-d1",
@@ -697,6 +704,21 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 		}
 		if err := svc.UpdateChallengeVerification(ctx, challengeID, adminID, ch.result()); err != nil {
 			t.Fatalf("UpdateChallengeVerification: %v", err)
+		}
+		if failCompletionOnce {
+			ch.passwordBox, err = cipher.EncryptNativeChallengePassword(ch.passwordBinding(), []byte("test-password"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err := svc.VerifyDeviceOnboard(ctx, fix.account.ID, adminID, challengeID, "123456", applenative.MethodTrustedDevice, 0)
+			if !errors.Is(err, ErrNativeAuthCompletionPending) || !ch.codeVerified || ch.passwordBox == "" {
+				t.Fatalf("transient completion must retain verified state and encrypted credentials: %v", err)
+			}
+			row, err := repo.GetAuthChallenge(ctx, challengeID)
+			if err != nil || row.Status != "pending" {
+				t.Fatalf("challenge must remain pending: %+v %v", row, err)
+			}
+			completionUnavailable = false
 		}
 
 		if viaVerifyNativeCode {
@@ -753,13 +775,19 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 		if postdataCalls.Load() < 1 {
 			t.Fatalf("expected RegisterTrustedDevice postdata called during finishDeviceOnboardWithWarning")
 		}
+		if verifyCalls.Load() != 1 {
+			t.Fatalf("accepted OTP must never be replayed: verification calls=%d", verifyCalls.Load())
+		}
 	}
 
 	t.Run("verify_device_onboard_route", func(t *testing.T) {
-		runPath(t, false)
+		runPath(t, false, false)
 	})
 	t.Run("verify_native_code_onboard_route", func(t *testing.T) {
-		runPath(t, true)
+		runPath(t, true, false)
+	})
+	t.Run("retry_completion_without_replaying_accepted_code", func(t *testing.T) {
+		runPath(t, false, true)
 	})
 	t.Run("finish_native_login_does_not_promote_candidate_during_onboarding", func(t *testing.T) {
 		// 专门验证防线 2：即便 ctx 未携带 inDeviceOnboardContextKey 且内存/DB 无挑战，

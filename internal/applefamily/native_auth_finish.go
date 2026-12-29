@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +21,30 @@ import (
 	"icloud-api/internal/secure"
 	"icloud-api/internal/store"
 )
+
+var ErrNativeAuthCompletionPending = errors.New("NATIVE_AUTH_COMPLETION_PENDING")
+
+func retryableNativeCompletionError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) ||
+		matchesAccountRiskStateError(err) || errors.Is(err, applenative.ErrRateLimited) || errors.Is(err, apple.ErrRateLimited) || apple.IsRateLimited(err) ||
+		errors.Is(err, applenative.ErrInvalidCredentials) || errors.Is(err, applenative.ErrNativeSessionExpired) ||
+		errors.Is(err, applenative.ErrNativeTermsMismatch) || errors.Is(err, ErrChallengeExpired) || errors.Is(err, ErrAccountUnavailable) ||
+		errors.Is(err, apple.ErrInvalidSession) || errors.Is(err, store.ErrNativeAccountChanged) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var network net.Error
+	if errors.As(err, &network) && network.Timeout() {
+		return true
+	}
+	var upstream *apple.Error
+	if errors.As(err, &upstream) {
+		return upstream.StatusCode == http.StatusBadGateway || upstream.StatusCode == http.StatusServiceUnavailable || upstream.StatusCode == http.StatusGatewayTimeout
+	}
+	return false
+}
 
 func shouldRetryNativeDelegateTermsViaWeb(err error) bool {
 	if !errors.Is(err, applenative.ErrDelegateRejected) ||
@@ -313,7 +339,7 @@ func formatDeferrableMailboxBootstrapWarning(err error, now time.Time) string {
 	}
 }
 
-func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (NativeAuthResult, error) {
+func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (result NativeAuthResult, resultErr error) {
 	ch.deferredRiskErr = nil
 	if existingRegion, _ := ctx.Value(nativeRegionContextKey{}).(string); strings.TrimSpace(existingRegion) == "" && strings.TrimSpace(ch.region) != "" {
 		ctx = context.WithValue(ctx, nativeRegionContextKey{}, strings.TrimSpace(ch.region))
@@ -332,7 +358,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (N
 	keepChallengePassword := false
 	defer func() {
 		clear(plainPassword)
-		if !keepChallengePassword {
+		if !keepChallengePassword && !(ch.codeVerified && retryableNativeCompletionError(resultErr)) {
 			ch.passwordBox = ""
 		}
 	}()
@@ -717,7 +743,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (N
 	if err != nil {
 		return NativeAuthResult{}, err
 	}
-	result := ch.result()
+	result = ch.result()
 	result.Status, result.Session = "authenticated", &status
 	result.ChallengeID, result.ExpiresAt = "", nil
 	result.MailboxBootstrapWarning = mailboxBootstrapWarning

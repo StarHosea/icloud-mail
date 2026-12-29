@@ -116,6 +116,7 @@ type nativeChallenge struct {
 	expiresAt              time.Time
 	invalidCodes           int
 	onboarding             bool
+	codeVerified           bool
 	authCompleted          *NativeAuthResult
 	authCiphertext         string
 	webRepairChallengeID   string
@@ -907,7 +908,7 @@ func (s *Service) requestNativeCode(ctx context.Context, accountID, adminID int6
 		if err := ch.validateMethod(method, phoneID); err != nil {
 			return err
 		}
-		if ch.webRepairTermsPending {
+		if ch.webRepairTermsPending || ch.codeVerified {
 			return s.withNativeAuthSource(ctx, ch, func() error {
 				ch.method, ch.phoneID = method, phoneID
 				result = ch.result()
@@ -1020,6 +1021,9 @@ func (s *Service) VerifyNativeCode(ctx context.Context, accountID, adminID int64
 				return lookupErr
 			}
 			_, err = s.finishDeviceOnboardWithWarning(ctx, accountID, adminID, onboard.DeviceName, result.MailboxBootstrapWarning, row.DeviceGeneration)
+			if retryableNativeCompletionError(err) {
+				err = errors.Join(ErrNativeAuthCompletionPending, err)
+			}
 		}
 		if err == nil {
 			err = s.consumePublishedChallenge(ctx, accountID, id)
@@ -1120,6 +1124,9 @@ func (s *Service) verifyNativeCode(ctx context.Context, accountID, adminID int64
 				}
 				mapped := mapWebRepairBridgeError(bridgeErr)
 				logGSAAuthFailure(ctx, "apple_native_web_repair_verify", accountID, mapped)
+				if ch.webRepairTermsPending && retryableNativeCompletionError(mapped) {
+					return errors.Join(ErrNativeAuthCompletionPending, mapped)
+				}
 				if !ch.webRepairTermsPending && errors.Is(mapped, applenative.ErrVerificationCode) {
 					ch.invalidCodes++
 					if ch.invalidCodes >= maxInvalidCodes {
@@ -1171,6 +1178,9 @@ func (s *Service) verifyNativeCode(ctx context.Context, accountID, adminID int64
 					})
 				}
 			}
+			ch.codeVerified = true
+			result, err = s.finishNativeLogin(ctx, ch)
+		} else if ch.codeVerified {
 			result, err = s.finishNativeLogin(ctx, ch)
 		} else {
 			if err := ch.client.VerifyCode(ctx, ch.state, method, phoneID, code); err != nil {
@@ -1199,6 +1209,7 @@ func (s *Service) verifyNativeCode(ctx context.Context, accountID, adminID int64
 				}
 				return err
 			}
+			ch.codeVerified = true
 			result, err = s.finishNativeLogin(ctx, ch)
 		}
 		if err != nil {
@@ -1208,6 +1219,11 @@ func (s *Service) verifyNativeCode(ctx context.Context, accountID, adminID int64
 			logGSAAuthFailure(ctx, "apple_native_login_finish", accountID, err)
 			if ch.webRepairTermsPending {
 				return err
+			}
+			if ch.codeVerified && retryableNativeCompletionError(err) {
+				// Keep the verified challenge and encrypted credentials. A later
+				// submit resumes setup without replaying the accepted OTP.
+				return errors.Join(ErrNativeAuthCompletionPending, err)
 			}
 		}
 		if err == nil && result.Status == "verification_required" && result.ChallengeID != "" {
