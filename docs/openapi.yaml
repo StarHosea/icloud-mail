@@ -10044,6 +10044,10 @@ components:
             web_keepalive_enabled: {type: boolean}
             web_keepalive_status: {type: string, enum: [disabled, degraded, active, standby_ready, unavailable, locked]}
             web_keepalive_via_device: {type: boolean}
+            expired_channels:
+              type: array
+              description: 已失效的网页会话通道。另一通道仍可用时也会列出。
+              items: {type: string, enum: [icloud_web, apple_account]}
             last_keepalive_at: {type: string, format: date-time}
             next_keepalive_at: {type: string, format: date-time}
         credential_expires_at:

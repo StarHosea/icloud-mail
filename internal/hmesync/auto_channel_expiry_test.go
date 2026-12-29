@@ -25,7 +25,7 @@ type autoChannelExpiryRepo struct {
 	hasAccountSess   bool
 	webSession       domain.AppleWebSession
 	hasWebSess       bool
-	deleteWebSessErr error
+	expireWebSessErr error
 	autoCfg          domain.AccountAutoLoginConfig
 	hasAutoCfg       bool
 	autoStates       map[string]domain.AccountAutoLoginState
@@ -64,6 +64,9 @@ func (r *autoChannelExpiryRepo) GetAppleWebSession(_ context.Context, id int64) 
 func (r *autoChannelExpiryRepo) UpsertAppleWebSession(_ context.Context, row domain.AppleWebSession) (domain.AppleWebSession, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !row.Authenticated && r.expireWebSessErr != nil {
+		return domain.AppleWebSession{}, r.expireWebSessErr
+	}
 	r.webSession = row
 	r.hasWebSess = true
 	return row, nil
@@ -72,9 +75,6 @@ func (r *autoChannelExpiryRepo) UpsertAppleWebSession(_ context.Context, row dom
 func (r *autoChannelExpiryRepo) DeleteAppleWebSession(_ context.Context, id int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.deleteWebSessErr != nil {
-		return r.deleteWebSessErr
-	}
 	if !r.hasWebSess || r.webSession.AccountID != id {
 		return store.ErrNotFound
 	}
@@ -658,6 +658,9 @@ func TestAutoChannelExpiryAndNativeFallbackSelfHealing(t *testing.T) {
 		if _, err := svc.CreateAutoAlias(context.Background(), 77); !errors.Is(err, ErrSessionExpired) {
 			t.Fatalf("expected ErrSessionExpired, got %v", err)
 		}
+		if info, err := svc.GetSession(context.Background(), 77); err != nil || info.Status != StatusExpired {
+			t.Fatalf("expired web session without trust must remain visible: %+v, %v", info, err)
+		}
 		st, ok := repo.autoStates[domain.AutoLoginChannelICloudWeb]
 		if !ok || st.DemandedAt == nil || !st.DemandedAt.Equal(now) {
 			t.Fatalf("expected icloud_web DemandedAt=%v, got %+v (ok=%v)", now, st, ok)
@@ -946,8 +949,8 @@ func TestAutoChannelExpiryAndNativeFallbackSelfHealing(t *testing.T) {
 			LastValidatedAt: &prevAuth,
 		}
 		repo.hasWebSess = true
-		deleteErr := errors.New("simulated web delete persistence error")
-		repo.deleteWebSessErr = deleteErr
+		deleteErr := errors.New("simulated web expiry persistence error")
+		repo.expireWebSessErr = deleteErr
 
 		client := &autoChannelExpiryClient{
 			listAccountAliasesFn: func(_ context.Context, s apple.AccountSession) (apple.ListResult, apple.AccountSession, error) {

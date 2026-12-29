@@ -519,6 +519,9 @@ func (s *Service) automaticWebChannelEnabled(ctx context.Context, account domain
 		if err != nil || demanded {
 			return demanded, err
 		}
+		if active, err := s.activeLegacyCreationWorkRequired(ctx, account.ID); err != nil || active {
+			return active, err
+		}
 		return s.standbyWebAutoHealAllowed(ctx, account, config, channel)
 	}
 	if superseded, err := s.nativeAccountSupersedesWebSession(ctx, account.ID); err != nil {

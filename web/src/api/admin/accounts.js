@@ -828,7 +828,9 @@ export async function keepaliveAccountWebSession(accountId, csrfToken) {
     { method: "POST", csrfToken },
   );
   const raw = data?.data || data || {};
-  return normalizeWebKeepaliveMeta(raw?.web_keepalive || raw);
+  const meta = normalizeWebKeepaliveMeta(raw);
+  meta.failedChannels = ["icloud_web", "apple_account"].filter((key) => raw.channels?.[key]?.ok === false);
+  return meta;
 }
 
 export async function setAccountWarmupExempt(accountId, payload = {}, csrfToken = "") {

@@ -100,11 +100,11 @@ func accountSessionInfo(session *apple.AccountSession) SessionInfo {
 
 const accountRootSessionLifetime = 8 * time.Hour
 
-// accountRootSessionRefreshable reports whether the saved apple_account session
+// AccountRootSessionRefreshable reports whether the saved apple_account session
 // still carries a root credential (non-expired cookies or session token) that
 // can renew the short-lived (~15m) caw-at access token via RefreshAccountSession
 // without triggering a full SRP + 2FA login.
-func accountRootSessionRefreshable(session *apple.AccountSession, now time.Time) bool {
+func AccountRootSessionRefreshable(session *apple.AccountSession, now time.Time) bool {
 	if session == nil || session.RefreshRejected || strings.TrimSpace(session.APIKey) == "" || strings.TrimSpace(session.SCNT) == "" {
 		return false
 	}
@@ -133,11 +133,21 @@ func accountRootSessionRefreshable(session *apple.AccountSession, now time.Time)
 	return now.Before(anchor.Add(accountRootSessionLifetime))
 }
 
+// AccountSessionExpired distinguishes a rejected sign-in from a short-lived
+// access token that can still be refreshed without another login.
+func AccountSessionExpired(session *apple.AccountSession, now time.Time) bool {
+	return session != nil && (session.RefreshRejected ||
+		!session.ExpiresAt.IsZero() && !session.ExpiresAt.After(now) && !AccountRootSessionRefreshable(session, now))
+}
+
 func (s *Service) GetAccountSession(ctx context.Context, id int64) (SessionInfo, error) {
 	if s.isAccountPermanentlyLocked(ctx, id) {
 		return SessionInfo{}, store.ErrNotFound
 	}
 	session, err := s.readAccountManagementSession(ctx, id)
+	if errors.Is(err, errRejectedAccountSession) {
+		return SessionInfo{Status: StatusExpired, Health: "login_required"}, nil
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return SessionInfo{Status: StatusLoginRequired, Health: "login_required"}, nil
 	}
@@ -149,27 +159,17 @@ func (s *Service) GetAccountSession(ctx context.Context, id int64) (SessionInfo,
 	if _, directory := s.client.(accountDirectoryLister); directory && session.SCNT == "" {
 		info.Status, info.Health = StatusExpired, "login_required"
 	}
-	if session.RefreshRejected {
+	if AccountSessionExpired(session, now) {
 		info.Status = StatusExpired
 		if info.Health != "retry_wait" {
 			info.Health = "login_required"
-		}
-	} else if info.ExpiresAt != nil && !info.ExpiresAt.IsZero() && !info.ExpiresAt.After(now) {
-		// 短生命周期 caw-at（约 15 分钟）到期但根会话凭证仍有效时，保留可免密刷新态，
-		// 仅当根会话凭证缺失或已超出根会话周期才判为 StatusExpired。
-		if !accountRootSessionRefreshable(session, now) {
-			info.Status = StatusExpired
-			if info.Health != "retry_wait" {
-				info.Health = "login_required"
-			}
 		}
 	}
 	return info, nil
 }
 
 func accountCreationSessionUsable(session *apple.AccountSession, now time.Time) bool {
-	return session != nil && session.APIKey != "" && !session.RefreshRejected &&
-		(session.ExpiresAt.IsZero() || session.ExpiresAt.After(now) || accountRootSessionRefreshable(session, now))
+	return session != nil && session.APIKey != "" && !AccountSessionExpired(session, now)
 }
 
 // Scheduler availability reads local native or browser session material.

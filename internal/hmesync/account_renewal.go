@@ -608,11 +608,7 @@ func (s *Service) runAccountSessionRenewal(ctx context.Context, logger *slog.Log
 
 // ICloudWebSessionReady checks login freshness independently of service entitlement.
 func ICloudWebSessionReady(row domain.AppleWebSession, session apple.Session, now time.Time) bool {
-	if !row.Authenticated || session.HSAChallengeRequired || session.WebVerification != nil || strings.TrimSpace(session.DSID) == "" {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(row.RefreshState)) {
-	case "revoked", "rejected", "refresh_rejected":
+	if !row.Authenticated || ICloudWebSessionExpired(row.RefreshState, session, now) {
 		return false
 	}
 	usable, validAuth := false, false
@@ -625,9 +621,6 @@ func ICloudWebSessionReady(row domain.AppleWebSession, session apple.Session, no
 		auth := (token || strings.EqualFold(cookie.Name, "X-APPLE-WEBAUTH-USER")) &&
 			(host == "icloud.com" || strings.HasSuffix(host, ".icloud.com") || host == "icloud.com.cn" || strings.HasSuffix(host, ".icloud.com.cn"))
 		if !cookie.Expires.IsZero() && !cookie.Expires.After(now) {
-			if auth {
-				return false
-			}
 			continue
 		}
 		usable = true
@@ -698,13 +691,14 @@ func (s *Service) keepAliveICloudWebSession(ctx context.Context, id int64, logge
 		rec, sess, err := s.loadSession(ctx, id)
 		if err != nil {
 			if !manual && (errors.Is(err, ErrLoginRequired) || errors.Is(err, ErrSessionExpired)) {
+				notifyAutoLogin = true
 				skip = true
 				return nil
 			}
 			return err
 		}
 		keepAliveInterval := s.effectiveICloudWebKeepAliveInterval(ctx, acc, rec.LastValidatedAt)
-		if !manual && rec.LastValidatedAt != nil && rec.LastValidatedAt.After(s.now().Add(-keepAliveInterval)) {
+		if !manual && rec.LastValidatedAt != nil && rec.LastValidatedAt.After(s.now().Add(-keepAliveInterval)) && !ICloudWebSessionExpired(rec.RefreshState, sess, s.now()) {
 			if HMEWebReady(rec, sess, s.now()) {
 				s.markWebCapabilityReady(ctx, id, LocalCodePurposeICloudWeb, *rec.LastValidatedAt)
 			}
@@ -734,7 +728,13 @@ func (s *Service) keepAliveICloudWebSession(ctx context.Context, id int64, logge
 	} else {
 		validated, valErr = s.client.Validate(appleCtx, session)
 	}
+	// A successful HTTP exchange may still return a challenge or omit the
+	// account identifier. Never publish that as a successful renewal.
 	expired := strings.TrimSpace(original.DSID) == "" || explicitWebFailure(valErr, apple.ErrInvalidSession)
+	if valErr == nil && sameEmail(validated.AppleID, original.AppleID) &&
+		(validated.DSID == "" || validated.DSID == original.DSID) && ICloudWebSessionExpired("", validated, s.now()) {
+		expired = true
+	}
 	if valErr != nil && !expired {
 		if risk, ok := classifyAutoLoginRiskError(valErr); ok {
 			s.recordAntiBanRisk(ctx, account, string(session.Region), risk)

@@ -68,7 +68,10 @@ func (s *Store) ListAccountHealthSignalsByIDs(ctx context.Context, now time.Time
 
 const accountHealthSignalsSelectPrefix = `SELECT a.id,
 	 COALESCE(w.session_ciphertext,''),COALESCE(m.session_ciphertext,''),
-	 COALESCE(w.refresh_state,''),COALESCE(m.refresh_state,''),
+	 CASE WHEN w.authenticated=FALSE AND w.last_validated_at IS NOT NULL THEN 'expired'
+	      WHEN w.authenticated=FALSE AND w.refresh_state NOT IN ('expired','auth_required','revoked','rejected','refresh_rejected','decrypt_error') THEN 'unvalidated'
+	      ELSE COALESCE(w.refresh_state,'') END,
+	 CASE WHEN m.authenticated=FALSE AND m.last_validated_at IS NOT NULL THEN 'expired' ELSE COALESCE(m.refresh_state,'') END,
 	 COALESCE(n.status,''),COALESCE(h.state,''),
 	 EXISTS(SELECT 1 FROM auth_challenges c WHERE c.account_id=a.id AND c.status='pending' AND c.expires_at>?),
 	 (EXISTS(SELECT 1 FROM apple_creation_cooldowns c WHERE c.account_id=a.id AND c.until_at>?) OR

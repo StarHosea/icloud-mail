@@ -358,7 +358,7 @@ func (r *aliasCreationRun) expireWebAutoSession(ctx context.Context, sessionErr 
 	}
 	return wrapError(CodeSessionExpired, ErrSessionExpired, errors.Join(
 		sessionErr,
-		fmt.Errorf("delete expired Apple session: %w", deleteErr),
+		fmt.Errorf("invalidate expired Apple session: %w", deleteErr),
 	))
 }
 
@@ -950,7 +950,11 @@ func (r *aliasCreationRun) reconcilePendingCandidate(ctx context.Context) (domai
 			apple.IsRateLimited(resumeErr) ||
 			errors.Is(resumeErr, apple.ErrCreationNotAllowed) ||
 			errors.Is(resumeErr, apple.ErrTermsRequired)) {
-			return domain.Alias{}, true, mapAppleError(resumeErr, false)
+			mapped := mapAppleError(resumeErr, false)
+			if errors.Is(mapped, ErrSessionExpired) {
+				mapped = r.expireAutoSession(ctx, mapped)
+			}
+			return domain.Alias{}, true, mapped
 		}
 	}
 	if resumeCause != nil || completionAcknowledged || r.pendingConfirmation.CreationChannel != "" || pendingCreatedAt.IsZero() || pendingCreatedAt.After(staleBefore) {

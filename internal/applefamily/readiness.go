@@ -502,7 +502,7 @@ func readinessWebRecent(now time.Time, values ...*time.Time) bool {
 
 func readinessAccountWebFresh(row domain.AppleWebSession, session *apple.AccountSession, now time.Time) bool {
 	if !session.ExpiresAt.IsZero() {
-		return session.ExpiresAt.After(now)
+		return session.ExpiresAt.After(now) || hmesync.AccountRootSessionRefreshable(session, now)
 	}
 	return readinessWebRecent(now, row.LastValidatedAt, readinessTime(session.RefreshedAt), readinessTime(session.AuthenticatedAt))
 }

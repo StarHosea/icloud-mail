@@ -358,7 +358,7 @@
                     <el-tag v-if="!isRowLocked(row) && !isRowDisabled(row) && row.capabilityFocus" :type="row.capabilityFocus.tagType" size="small" effect="plain">
                       {{ formatCapabilityFocusChip(row) }}
                     </el-tag>
-                    <el-tag v-if="resolveRowKeepaliveLabel(row)" type="success" size="small" effect="plain" disable-transitions>
+                    <el-tag v-if="resolveRowKeepaliveLabel(row)" :type="resolveRowKeepaliveMeta(row).enabled ? 'success' : 'warning'" size="small" effect="plain" disable-transitions>
                       {{ resolveRowKeepaliveLabel(row) }}
                     </el-tag>
                     <el-tag v-if="isAutoCreateManuallyPaused(row)" type="info" size="small" effect="plain" disable-transitions>
@@ -446,7 +446,7 @@
                   <el-tag v-if="!isRowLocked(account) && !isRowDisabled(account) && account.capabilityFocus" :type="account.capabilityFocus.tagType" size="small" effect="plain">
                     {{ formatCapabilityFocusChip(account) }}
                   </el-tag>
-                  <el-tag v-if="resolveRowKeepaliveLabel(account)" type="success" size="small" effect="plain" disable-transitions>
+                  <el-tag v-if="resolveRowKeepaliveLabel(account)" :type="resolveRowKeepaliveMeta(account).enabled ? 'success' : 'warning'" size="small" effect="plain" disable-transitions>
                     {{ resolveRowKeepaliveLabel(account) }}
                   </el-tag>
                   <el-tag v-if="isAutoCreateManuallyPaused(account)" type="info" size="small" effect="plain" disable-transitions>
@@ -727,16 +727,19 @@ function resolveRowKeepaliveNextText(row) {
   void currentLocale();
   if (isRowLocked(row) || isRowDisabled(row)) return "";
   const meta = resolveRowKeepaliveMeta(row);
-  if (!meta?.enabled && !meta?.lastAt && !meta?.nextAt) return "";
+  if (!meta?.enabled) return "";
   return keepaliveScheduleMod.resolveDisplayNextKeepalive(meta);
 }
 
-const hasKeepaliveBadge = (meta) => Boolean(meta?.enabled || meta?.lastAt);
+const hasKeepaliveBadge = (meta) => Boolean(meta?.enabled || meta?.status === "degraded");
 function resolveRowKeepaliveLabel(row) {
   void currentLocale();
   if (isRowLocked(row) || isRowDisabled(row)) return "";
   const meta = resolveRowKeepaliveMeta(row);
-  if (!hasKeepaliveBadge(meta)) return "";
+  const warning = keepaliveScheduleMod.webSessionWarning(row);
+  if (warning) return warning.label;
+  if (meta.status === "degraded") return tt("网页保活异常", "Web keepalive degraded");
+  if (!meta.enabled) return "";
   if (meta.lastAt) {
     const formatted = formatTime(meta.lastAt);
     if (formatted && formatted !== "-") return tt("自动保活 · 上次续期 {time}", "Auto-keepalive · Renewed {time}", { time: formatted });

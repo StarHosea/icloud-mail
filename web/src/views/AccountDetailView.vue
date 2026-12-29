@@ -32,6 +32,12 @@
         />
       </div>
 
+      <el-alert v-if="sessionWarning" type="warning" show-icon :closable="false" :title="sessionWarning.label">
+        <el-button link type="primary" @click="handleReadinessRepair({ actionKey: sessionWarning.action || 'focus_channel', capability: sessionWarning.focus })">
+          {{ tt("查看并恢复连接", "Review and reconnect") }}
+        </el-button>
+      </el-alert>
+
       <AccountReadinessCard
         v-if="!isCustomMailbox" ref="readinessCardRef" :account-id="account.id"
         :account="account" :account-locked="isAccountLocked"
@@ -145,6 +151,7 @@
             :webmail-auth-required="isWebMailAuthRequired" :auto-connecting="hmeAutoConnecting"
             :csrf-token="auth.state.csrfToken" :busy="appleConnectionBlocked"
             @busy="(busy) => (appleConnectionLoading = busy)" @session-change="(next) => (appleAccountSession = next)"
+            @refresh-sessions="loadDetail({ silent: true })"
             @auto-connect="(intent) => triggerAutoHMEConnect(intent || 'connect')"
             @open-web-login="openAppleLogin()" @disconnect-web="disconnectAppleSession"
           />
@@ -341,6 +348,14 @@ function notifyAccountLockedReadOnly() {
     ),
   );
 }
+
+const sessionWarning = computed(() => {
+  if (isAccountLocked.value || !account.value?.enabled || isCustomMailbox.value) return null;
+  if (hmeConnection.value?.channels?.appleNative?.status === "expired") {
+    return { label: tt("Apple 原生设备会话已过期", "Native Apple session expired"), action: "login_native" };
+  }
+  return keepaliveScheduleMod.webSessionWarning(account.value, hmeConnection.value, appleSession.value, appleAccountSession.value);
+});
 
 const receiveBadgeLabel = computed(() =>
   !isCustomMailbox.value && account.value?.receiveMode === "apple_native" && !account.value?.receiverId

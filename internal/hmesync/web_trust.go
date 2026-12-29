@@ -100,7 +100,6 @@ func (s *Service) preserveFailedWebTrust(ctx context.Context, id int64, expected
 				if trusted.SetupServiceURL == "" {
 					trusted.SetupServiceURL = preservedSetupServiceURL(stored.SetupServiceURL, region)
 				}
-				record.LastValidatedAt = nil
 			}
 		} else {
 			record = domain.AppleWebSession{AccountID: id, AppleID: failed.AppleID, Region: publicRegion(string(region))}
@@ -148,41 +147,18 @@ func (s *Service) expireWebSessionPreservingTrust(ctx context.Context, id int64)
 		return err
 	}
 	previous, err := s.decryptSessionForChannel(ctx, record, LocalCodePurposeICloudWeb)
-	if err != nil || previous.TrustToken == "" {
-		return s.deleteWebSessionPreservingAccount(ctx, id)
-	}
-	if _, supported := s.repo.(accountSessionRepository); supported {
-		managed, err := s.readAccountManagementSession(ctx, id)
-		if err != nil && !errors.Is(err, store.ErrNotFound) && Code(err) != CodeAccountSessionExpired {
+	if err != nil {
+		var contentErr *sessionContentError
+		if !errors.As(err, &contentErr) {
 			return err
 		}
-		if err == nil {
-			if err := s.saveAccountManagementSession(ctx, id, *managed); err != nil {
-				return err
-			}
-		}
+		return s.deleteWebSessionPreservingAccount(ctx, id)
 	}
-	trusted := apple.Session{
-		AppleID:         previous.AppleID,
-		Region:          previous.Region,
-		CountryCode:     previous.CountryCode,
-		ClientID:        previous.ClientID,
-		TrustToken:      previous.TrustToken,
-		SetupServiceURL: preservedSetupServiceURL(previous.SetupServiceURL, previous.Region),
-	}
-	if _, supported := s.repo.(accountSessionRepository); !supported {
-		trusted.Account = previous.Account
-	}
-	payload, err := json.Marshal(trusted)
+	record, err = s.expiredWebRecord(ctx, record, previous)
 	if err != nil {
 		return err
 	}
-	record.Ciphertext, err = s.encryptAppleSessionPayload(ctx, id, LocalCodePurposeICloudWeb, string(payload))
-	if err != nil {
-		return err
-	}
-	record.Authenticated = false
-	_, err = s.repo.UpsertAppleWebSession(ctx, withSessionRefreshProjection(record, trusted))
+	_, err = s.repo.UpsertAppleWebSession(ctx, record)
 	if err == nil {
 		s.NotifyAutomaticLogin(id)
 	}
@@ -228,20 +204,10 @@ func (s *Service) expireWebSessionPreservingTrustIfCurrentBody(ctx context.Conte
 		return err == nil, err
 	}
 	previous, decErr := s.decryptSessionForChannel(ctx, expected, LocalCodePurposeICloudWeb)
-	if accRepo, supported := s.repo.(accountSessionRepository); supported && decErr == nil && previous.Account != nil && previous.Account.APIKey != "" {
-		if _, accErr := accRepo.GetAppleAccountSession(ctx, id); errors.Is(accErr, store.ErrNotFound) {
-			if saveErr := s.saveAccountManagementSession(ctx, id, *previous.Account); saveErr != nil {
-				return false, saveErr
-			}
-		} else if accErr != nil {
-			return false, accErr
-		}
-	}
-	if decErr != nil || previous.TrustToken == "" {
-		if _, supported := s.repo.(accountSessionRepository); !supported && decErr == nil && previous.Account != nil && previous.Account.APIKey != "" {
-			// Preserve legacy embedded account management session if no dedicated table exists.
-			err := s.expireWebSessionPreservingTrust(ctx, id)
-			return err == nil, err
+	if decErr != nil {
+		var contentErr *sessionContentError
+		if !errors.As(decErr, &contentErr) {
+			return false, decErr
 		}
 		changed, delErr := casRepo.DeleteAppleWebSessionIfCurrent(ctx, expected)
 		if delErr == nil && changed {
@@ -249,31 +215,57 @@ func (s *Service) expireWebSessionPreservingTrustIfCurrentBody(ctx context.Conte
 		}
 		return changed, delErr
 	}
-	trusted := apple.Session{
-		AppleID:         previous.AppleID,
-		Region:          previous.Region,
-		CountryCode:     previous.CountryCode,
-		ClientID:        previous.ClientID,
-		TrustToken:      previous.TrustToken,
-		SetupServiceURL: preservedSetupServiceURL(previous.SetupServiceURL, previous.Region),
-	}
-	if _, supported := s.repo.(accountSessionRepository); !supported {
-		trusted.Account = previous.Account
-	}
-	payload, err := json.Marshal(trusted)
+	next, err := s.expiredWebRecord(ctx, expected, previous)
 	if err != nil {
 		return false, err
 	}
-	next := expected
-	next.Ciphertext, err = s.encryptAppleSessionPayload(ctx, id, LocalCodePurposeICloudWeb, string(payload))
-	if err != nil {
-		return false, err
-	}
-	next.Authenticated = false
-	next = withSessionRefreshProjection(next, trusted)
 	changed, err := casRepo.ExpireAppleWebSessionIfCurrent(ctx, expected, next)
 	if err == nil && changed {
 		s.NotifyAutomaticLogin(id)
 	}
 	return changed, err
+}
+
+// Keep login history and browser trust even when the service credentials
+// have been rejected. Web expiry must not revalidate the independent channel.
+func (s *Service) expiredWebRecord(ctx context.Context, record domain.AppleWebSession, previous apple.Session) (domain.AppleWebSession, error) {
+	trusted := apple.Session{
+		AppleID: previous.AppleID, Region: previous.Region, CountryCode: previous.CountryCode,
+		ClientID: previous.ClientID, TrustToken: previous.TrustToken,
+		SetupServiceURL: preservedSetupServiceURL(previous.SetupServiceURL, previous.Region),
+	}
+	id := record.AccountID
+	if repo, ok := s.repo.(accountSessionRepository); !ok {
+		trusted.Account = previous.Account
+	} else if previous.Account != nil && previous.Account.APIKey != "" && record.Authenticated {
+		current, err := repo.GetAppleAccountSession(ctx, id)
+		migrate := errors.Is(err, store.ErrNotFound) && sameEmail(previous.Account.AppleID, previous.AppleID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return record, err
+		}
+		if err == nil && current.Authenticated && !SessionRejected(current.RefreshState) {
+			envelope, err := s.decryptSessionForChannel(ctx, current, LocalCodePurposeAccountWeb)
+			var contentErr *sessionContentError
+			if err != nil && !errors.As(err, &contentErr) {
+				return record, err
+			}
+			migrate = err == nil && preferEmbeddedAccount(previous, record, envelope.Account, current)
+		}
+		if migrate {
+			confirmed := previous.Account.AuthenticatedAt
+			if previous.Account.RefreshedAt.After(confirmed) {
+				confirmed = previous.Account.RefreshedAt
+			}
+			if err := s.saveAccountManagementSessionAt(ctx, id, *previous.Account, confirmed); err != nil {
+				return record, err
+			}
+		}
+	}
+	payload, err := json.Marshal(trusted)
+	if err != nil {
+		return record, err
+	}
+	record.Ciphertext, err = s.encryptAppleSessionPayload(ctx, id, LocalCodePurposeICloudWeb, string(payload))
+	record.Authenticated, record.RefreshState, record.NextRefreshAt = false, StatusExpired, nil
+	return record, err
 }

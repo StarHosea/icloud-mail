@@ -65,6 +65,20 @@ function translateText(zh, en, params = {}) {
   return String(zh || "").replace(/\{(\w+)\}/g, (_, k) => params[k] ?? "");
 }
 
+export function webSessionWarning(account, connection, webSession, accountSession) {
+  if (!account || account.enabled === false || account.accountLocked || account.mailboxType === "custom") return null;
+  const expired = account.webKeepalive?.expiredChannels || [];
+  const channels = connection?.channels;
+  const web = expired.includes("icloud_web") || webSession?.status === "expired" || channels?.icloudWeb?.status === "expired";
+  const managed = expired.includes("apple_account") || accountSession?.status === "expired" || channels?.appleAccount?.status === "expired";
+  if (!web && !managed) return null;
+  const name = web && managed ? "iCloud Web / Apple Account" : web ? "iCloud Web" : "Apple Account";
+  return {
+    label: translateText("{name} 会话已过期", "{name} session expired", { name }),
+    focus: web && managed ? "channels" : web ? "icloud_web" : "account_web",
+  };
+}
+
 function pickLatestValidTimestamp(candidates) {
   let bestRaw = "";
   let bestMs = -Infinity;
