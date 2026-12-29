@@ -110,18 +110,8 @@ func (s *Service) guardEgressWithMode(ctx context.Context, account domain.Accoun
 	if domain.NormalizeMailboxType(account.MailboxType) != domain.MailboxTypeICloud {
 		return ctx, nil, ErrAccountUnavailable
 	}
-	if guardErr := s.CheckAntiBanGuard(ctx, account, writeOp); guardErr != nil {
-		// Interactive family mutations need the same missing-profile recovery as
-		// manual login. Probe the saved route once, then enforce every policy again.
-		if s.RefreshMissingLoginProxyProfile(ctx, account, guardErr) {
-			if err := ctx.Err(); err != nil {
-				return ctx, nil, err
-			}
-			guardErr = s.CheckAntiBanGuard(ctx, account, writeOp)
-		}
-		if guardErr != nil {
-			return ctx, nil, guardErr
-		}
+	if err := s.checkAntiBanGuardWithProxyRefresh(ctx, account, writeOp); err != nil {
+		return ctx, nil, err
 	}
 	region, _ := ctx.Value(nativeRegionContextKey{}).(string)
 	guard := &egressRiskGuard{inGuardEgress: true, recorded: &atomic.Bool{}}
@@ -493,7 +483,7 @@ func storeClientLimits(ctx context.Context, accountID int64, timeout time.Durati
 }
 
 func (s *Service) newObservedStoreClient(ctx context.Context, account domain.Account) (*applenative.StoreClient, error) {
-	if err := s.CheckAntiBanGuard(ctx, account, true); err != nil {
+	if err := s.checkAntiBanGuardWithProxyRefresh(ctx, account, true); err != nil {
 		return nil, err
 	}
 	var identity domain.NativeDeviceSecrets

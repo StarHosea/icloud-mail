@@ -463,7 +463,7 @@ func (s *Service) connectAPSWithCodePermit(ctx context.Context, accountID, admin
 		s.apsStartSeq[accountID]++
 		startSeq, lifecycleGeneration := s.apsStartSeq[accountID], s.apsLifecycleGeneration
 		s.apsMu.Unlock()
-		if err := s.CheckAntiBanGuard(ctx, account, true); err != nil {
+		if err := s.checkAntiBanGuardWithProxyRefresh(ctx, account, true); err != nil {
 			return err
 		}
 		proxy, err := s.accountProxy(account)

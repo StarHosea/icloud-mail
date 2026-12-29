@@ -201,6 +201,11 @@ func (s *Service) StartDeviceOnboard(ctx context.Context, adminID int64, input D
 		}
 	}()
 	result.Steps = append(result.Steps, OnboardStep{ID: "account", Status: "completed"})
+	// Automatic allocation returns a saved proxy without an account GeoIP
+	// profile. Validate it before provisioning the device or connecting APS.
+	if err = s.checkAntiBanGuardWithProxyRefresh(ctx, account, true); err != nil {
+		return result, err
+	}
 	err = s.withAccountLock(ctx, account.ID, func() error {
 		identity, rawID, err := s.loadOrCreateNamedDeviceSecrets(ctx, account, input.DeviceName, presets...)
 		clear(rawID)
@@ -279,6 +284,9 @@ func (s *Service) resumeDeviceOnboard(ctx context.Context, adminID int64, accoun
 		return result, ErrAccountExists
 	}
 	result.Account = account
+	if err = s.checkAntiBanGuardWithProxyRefresh(ctx, account, true); err != nil {
+		return result, err
+	}
 	result.Steps = []OnboardStep{{ID: "account", Status: "completed"}, {ID: "device_identity", Status: "completed"}}
 	err = s.WithCodePermit(ctx, account.ID, func(ctx context.Context) error {
 		var auth NativeAuthResult

@@ -160,6 +160,22 @@ func (s *Service) ProbeAccountProxyEgressAsync(accountID int64) {
 	go s.probeClaimedProxyEgress(context.Background(), accountID, gen, false)
 }
 
+// checkAntiBanGuardWithProxyRefresh fills a missing profile for interactive
+// operations before enforcing the full policy again, including APS setup.
+func (s *Service) checkAntiBanGuardWithProxyRefresh(ctx context.Context, account domain.Account, writeOp bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := s.CheckAntiBanGuard(ctx, account, writeOp)
+	if s.RefreshMissingLoginProxyProfile(ctx, account, err) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return s.CheckAntiBanGuard(ctx, account, writeOp)
+	}
+	return err
+}
+
 // RefreshMissingLoginProxyProfile only probes an unclassified proxy during an
 // interactive operation. A probe attempt always requires a fresh policy check.
 func (s *Service) RefreshMissingLoginProxyProfile(ctx context.Context, account domain.Account, cause error) bool {
