@@ -20,17 +20,22 @@ type accountDirectoryLister interface {
 }
 
 type syncDirectory struct {
-	list        apple.ListResult
-	web         apple.Session
-	fromAccount bool
-	fromNative  bool
+	list                     apple.ListResult
+	web                      apple.Session
+	fromAccount              bool
+	fromNative               bool
+	accountAliasAddresses    map[string]bool
+	accountSelectedForwardTo string
+	snapshotDirectory        *syncDirectory
 }
 
-// The Web session is bound to a stable DSID, just like a native session.
-// A different verified forwarding destination does not change ownership.
-// The account directory also explicitly supplies its selected destination.
+// Session identity binds each directory to its account. Web and Account
+// directories can skip legacy forwarding targets without dropping valid aliases.
 func (d syncDirectory) filterAliases(accountEmail string) ([]apple.Alias, int, error) {
-	return filterNativeAliases(d.list, accountEmail)
+	if d.fromNative {
+		return filterNativeAliases(d.list, accountEmail)
+	}
+	return filterAliases(d.list, accountEmail)
 }
 
 func (s *Service) readSyncDirectory(ctx context.Context, account domain.Account) (syncDirectory, error) {
@@ -110,6 +115,14 @@ func (s *Service) readWebSyncDirectory(ctx context.Context, account domain.Accou
 			return fallback(mapped)
 		}
 		return syncDirectory{}, mapped
+	}
+	if strings.TrimSpace(validated.AppleID) != "" && !sameEmail(validated.AppleID, record.AppleID) {
+		return syncDirectory{}, wrapError(CodeAccountMismatch, ErrAccountMismatch, nil)
+	}
+	if strings.TrimSpace(session.DSID) != "" {
+		if err := validateSessionDSID(session.DSID, validated); err != nil {
+			return syncDirectory{}, err
+		}
 	}
 	normalizeSession(&validated, record.AppleID, session.Region, s.now())
 	if err := forwardingSessionIdentity(session, validated); err != nil {
@@ -268,6 +281,9 @@ func (s *Service) saveSyncForwardingSnapshot(ctx context.Context, account domain
 	repo, ok := s.repo.(hmeForwardingSnapshotRepository)
 	if !ok {
 		return nil
+	}
+	if directory.snapshotDirectory != nil {
+		directory = *directory.snapshotDirectory
 	}
 	source, complete := "icloud_web", true
 	if directory.fromNative {

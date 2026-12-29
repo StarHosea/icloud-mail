@@ -10,6 +10,7 @@ func containsCJK(s string) bool {
 }
 
 var exactZhToEnErrors = map[string]string{
+	"Apple 拒绝了当前受信任设备 6 位验证码校验（错误码 -27589），通常是离线验证码与当前会话不匹配或已过期；请重新获取最新 6 位码或切换为短信验证码重试": "Apple rejected the trusted-device verification code (error -27589). The offline code may not match the current session or may have expired. Get a fresh six-digit code or try an SMS verification code.",
 	"邮件或邮箱已变更，请刷新列表":                     "The message or mailbox has changed. Refresh the list.",
 	"移动结果未确认，请先核对 iCloud 收件箱和废纸篓，避免重复操作": "Move unconfirmed. Check iCloud Inbox and Trash before trying again.",
 	"当前邮箱只读或不支持安全移动，请在 iCloud 中操作":       "This mailbox is read-only or does not support a safe move. Use iCloud directly.",
