@@ -263,6 +263,8 @@ export function useAccountAppleAuth({
     successMessage(tt("Apple 登录成功。", "Signed in to Apple."));
     await loadHMEConnection(accountId);
     if (!current()) return;
+    // Detail polling queues this refresh until the login mutation finishes.
+    void loadDetail({ silent: true });
     readinessCardRef.value?.reload();
     emitApprovalChanged({ source: "apple-session-auth", accountId });
     if (shouldResumeAutoCreation) {

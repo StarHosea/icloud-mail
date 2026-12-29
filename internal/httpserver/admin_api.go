@@ -287,11 +287,12 @@ type adminAPIAccountDTO struct {
 }
 
 type webKeepaliveDTO struct {
-	Enabled       bool    `json:"web_keepalive_enabled"`
-	Status        string  `json:"web_keepalive_status"`
-	ViaDevice     bool    `json:"web_keepalive_via_device"`
-	LastKeepalive *string `json:"last_keepalive_at,omitempty"`
-	NextKeepalive *string `json:"next_keepalive_at,omitempty"`
+	ExpiredChannels []string `json:"expired_channels,omitempty"`
+	Enabled         bool     `json:"web_keepalive_enabled"`
+	Status          string   `json:"web_keepalive_status"`
+	ViaDevice       bool     `json:"web_keepalive_via_device"`
+	LastKeepalive   *string  `json:"last_keepalive_at,omitempty"`
+	NextKeepalive   *string  `json:"next_keepalive_at,omitempty"`
 }
 
 func (dto *adminAPIAccountDTO) applyRiskSignals(sig store.AccountHealthSignals) {
@@ -306,74 +307,67 @@ func (dto *adminAPIAccountDTO) applyRiskSignals(sig store.AccountHealthSignals) 
 	}
 }
 
-func (s *Server) buildWebKeepaliveDTO(ctx context.Context, accountID int64, info hmesync.SessionInfo) webKeepaliveDTO {
+func (s *Server) buildWebKeepaliveDTO(ctx context.Context, accountID int64, webStatus string) webKeepaliveDTO {
 	var state store.AccountPageState
 	if s.store != nil {
 		if risk, err := s.store.GetAccountRiskState(ctx, accountID); err == nil && risk.State == domain.RiskStateFrozenLocked {
 			return webKeepaliveDTO{Status: "locked"}
 		}
 		if acc, err := s.store.GetAccount(ctx, accountID); err == nil && !acc.Enabled {
-			return webKeepaliveDTO{Enabled: false, Status: "disabled"}
+			return webKeepaliveDTO{Status: "disabled"}
 		}
 		native, err := s.store.GetNativeSession(ctx, accountID)
 		state.NativeAuthenticated = err == nil && native.Status == "authenticated"
 		state.Web, _ = s.store.GetAppleWebSession(ctx, accountID)
+		state.Account, _ = s.store.GetAppleAccountSession(ctx, accountID)
 	}
-	return s.webKeepaliveFromState(info, state)
+	account, _ := safeAccountSessionInfo(ctx, s.hmeSyncSnapshot(), accountID)
+	return s.webKeepaliveFromState(state, webSessionExpiry{
+		web: webStatus == hmesync.StatusExpired, account: account.Status == hmesync.StatusExpired,
+	})
 }
 
-func (s *Server) webKeepaliveFromState(info hmesync.SessionInfo, state store.AccountPageState) webKeepaliveDTO {
-	now := s.now()
-	status := "disabled"
-	if info.Status == hmesync.StatusAuthenticated {
-		status = "standby_ready"
-		if info.Health == "retry_wait" || info.Health == "degraded" {
-			status = "degraded"
-		} else if info.Health == "healthy" {
-			status = "active"
-		}
+func (s *Server) webKeepaliveFromState(state store.AccountPageState, expired webSessionExpiry) webKeepaliveDTO {
+	dto := webKeepaliveDTO{Status: "disabled", ViaDevice: state.NativeAuthenticated}
+	if expired.web || expiredRecord(state.Web) {
+		dto.ExpiredChannels = append(dto.ExpiredChannels, domain.AutoLoginChannelICloudWeb)
+		state.Web.Authenticated = false
 	}
-	format := func(value *time.Time) *string {
-		if value == nil || value.IsZero() {
-			return nil
-		}
-		v := value.UTC().Format(time.RFC3339)
-		return &v
+	if expired.account || expiredRecord(state.Account) || state.Account.RefreshState == "login_required" && state.Account.LastValidatedAt != nil {
+		dto.ExpiredChannels = append(dto.ExpiredChannels, domain.AutoLoginChannelAppleAccount)
+		state.Account.Authenticated = false
 	}
-	viaDevice := state.NativeAuthenticated
-	lastKeepalive := info.LastRefreshedAt
-	nextKeepalive := info.NextRefreshAt
-	// A web-session validation is also a successful keepalive observation.
-	// It survives a process restart, unlike the in-memory renewal schedule.
-	if web := state.Web; web.Authenticated {
-		if web.LastValidatedAt != nil && (lastKeepalive == nil || web.LastValidatedAt.After(*lastKeepalive)) {
-			lastKeepalive = web.LastValidatedAt
-		}
-		if nextKeepalive == nil || (lastKeepalive != nil && !nextKeepalive.After(*lastKeepalive) && web.NextRefreshAt != nil && web.NextRefreshAt.After(*lastKeepalive)) {
-			nextKeepalive = web.NextRefreshAt
-		}
-		if status != "degraded" && (viaDevice || info.Status == hmesync.StatusAuthenticated) && lastKeepalive != nil && lastKeepalive.After(now.Add(-24*time.Hour)) {
-			status = "active"
-		}
+	// The refresh projection on a Web row describes its embedded Account
+	// session. A dedicated Account row supersedes only that projection.
+	web, managed := state.Web, state.Account
+	dto.Enabled = web.Authenticated || managed.Authenticated
+	if len(dto.ExpiredChannels) > 0 {
+		dto.Status = "degraded"
+		return dto
 	}
-	enabled := info.Status == hmesync.StatusAuthenticated || lastKeepalive != nil
-	if enabled && status == "disabled" {
-		status = "standby_ready"
+	if !dto.Enabled {
+		return dto
 	}
-	healthy := enabled && (status == "active" || status == "standby_ready") && (viaDevice || info.Status == hmesync.StatusAuthenticated)
-	if nextKeepalive != nil && ((!viaDevice && info.Status != hmesync.StatusAuthenticated) || !nextKeepalive.After(now) || (lastKeepalive != nil && !nextKeepalive.After(*lastKeepalive))) {
-		nextKeepalive = nil
+	last := web.LastValidatedAt
+	if !web.Authenticated || managed.Authenticated && managed.LastValidatedAt != nil && (last == nil || managed.LastValidatedAt.After(*last)) {
+		last = managed.LastValidatedAt
 	}
-	if healthy && nextKeepalive == nil && lastKeepalive != nil && !lastKeepalive.IsZero() {
-		// Keep the four-minute schedule anchored to the last successful renewal.
-		const interval = 4 * time.Minute
-		next := lastKeepalive.Add(interval)
-		if !next.After(now) {
-			next = next.Add((now.Sub(next)/interval + 1) * interval)
-		}
-		nextKeepalive = &next
+	if managed.AccountID == 0 {
+		managed = web
 	}
-	return webKeepaliveDTO{Enabled: enabled, Status: status, ViaDevice: viaDevice, LastKeepalive: format(lastKeepalive), NextKeepalive: format(nextKeepalive)}
+	dto.Status = "standby_ready"
+	if managed.Authenticated && (managed.RefreshState == "retry_wait" || managed.RefreshState == "degraded") {
+		dto.Status = "degraded"
+	} else if managed.Authenticated && managed.RefreshState == "healthy" || last != nil && last.After(s.now().Add(-24*time.Hour)) {
+		dto.Status = "active"
+	}
+	dto.LastKeepalive = adminAPIOptionalTime(last)
+	// Only advertise a real scheduled refresh, never extrapolate a four-minute
+	// timer from a historical success or an online native device.
+	if managed.Authenticated && managed.NextRefreshAt != nil && (last == nil || managed.NextRefreshAt.After(*last)) {
+		dto.NextKeepalive = adminAPIFutureTime(managed.NextRefreshAt, s.now())
+	}
+	return dto
 }
 
 type adminAPISyncProgressDTO struct {
@@ -785,16 +779,9 @@ func (s *Server) adminAPIAccountFromDomain(account domain.Account) adminAPIAccou
 		dto.WebKeepalive = &v
 		return dto
 	}
-	info, ok := safeWebKeepaliveSessionInfo(ctx, s.hmeSyncSnapshot(), account.ID)
-	if s.store != nil {
-		if persisted, err := s.summaryWebKeepaliveSessionInfo(ctx, account.ID); err == nil {
-			info, ok = mergeWebKeepaliveSessionInfo(info, ok, persisted, true)
-		}
-	}
-	if ok {
-		v := s.buildWebKeepaliveDTO(ctx, account.ID, info)
-		dto.WebKeepalive = &v
-	}
+	info, _ := safeHMESessionInfo(ctx, s.hmeSyncSnapshot(), account.ID)
+	v := s.buildWebKeepaliveDTO(ctx, account.ID, info.Status)
+	dto.WebKeepalive = &v
 	return dto
 }
 

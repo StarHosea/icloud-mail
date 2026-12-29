@@ -29,6 +29,14 @@ func (s *Service) automaticLoginDormant(ctx context.Context, account domain.Acco
 	if !native {
 		return s.isSilentOnDemandWebOnlyAccount(ctx, account, config), nil
 	}
+	// Native sign-in alone does not supply HME. A working schedule still
+	// needs its Web channels after demand expires or the service restarts.
+	if active, err := s.activeLegacyCreationWorkRequired(ctx, account.ID); err != nil {
+		return true, err
+	} else if active {
+		until, err := s.creationChannelPausedUntil(ctx, account.ID, channel)
+		return s.now().Before(until), err
+	}
 	if info != nil {
 		return true, nil
 	}

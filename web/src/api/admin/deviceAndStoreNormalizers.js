@@ -297,8 +297,9 @@ export function normalizeWebKeepaliveMeta(raw = {}) {
   const webCh = firstDefined(ch, "icloud_web", "icloudWeb") || {};
 
   const rawEnabled =
-    firstDefined(src, "web_keepalive_enabled", "webKeepaliveEnabled", "WebKeepaliveEnabled", "enabled", "Enabled") ??
-    firstDefined(sub, "enabled", "Enabled", "web_keepalive_enabled", "webKeepaliveEnabled") ??
+    firstDefined(src, "web_keepalive_enabled", "webKeepaliveEnabled", "WebKeepaliveEnabled") ??
+    firstDefined(sub, "web_keepalive_enabled", "webKeepaliveEnabled", "enabled", "Enabled") ??
+    (src.web_keepalive_status || src.webKeepaliveStatus ? firstDefined(src, "enabled", "Enabled") : undefined) ??
     firstDefined(accCh, "web_keepalive_enabled", "webKeepaliveEnabled", "keepalive_enabled") ??
     firstDefined(webCh, "web_keepalive_enabled", "webKeepaliveEnabled", "keepalive_enabled");
 
@@ -329,6 +330,8 @@ export function normalizeWebKeepaliveMeta(raw = {}) {
     firstDefined(webCh, "next_refresh_at", "nextRefreshAt", "next_keepalive_at", "nextKeepaliveAt") ??
     null;
 
+  const expired = firstDefined(sub, "expired_channels", "expiredChannels") ?? firstDefined(src, "expired_channels", "expiredChannels");
+  const expiredChannels = Array.isArray(expired) ? expired.filter((key) => key === "icloud_web" || key === "apple_account") : [];
   const normStatus = status.toLowerCase();
   const statusActive = KEEPALIVE_ACTIVE_STATUSES.has(normStatus);
   const statusDisabled = KEEPALIVE_DISABLED_STATUSES.has(normStatus);
@@ -342,6 +345,7 @@ export function normalizeWebKeepaliveMeta(raw = {}) {
   return {
     enabled,
     status,
+    expiredChannels,
     viaDevice: rawViaDevice !== undefined && rawViaDevice !== null ? Boolean(rawViaDevice) : undefined,
     lastAt: lastAt ? String(lastAt) : null,
     nextAt: nextAt ? String(nextAt) : null,

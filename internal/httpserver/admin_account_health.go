@@ -15,6 +15,7 @@ import (
 	"icloud-api/internal/applefamily"
 	"icloud-api/internal/autologincode"
 	"icloud-api/internal/domain"
+	"icloud-api/internal/hmesync"
 	"icloud-api/internal/secure"
 	"icloud-api/internal/store"
 )
@@ -99,6 +100,7 @@ func (s *Server) isSilentOnDemandAccountWebBase(account domain.Account, signals 
 }
 
 type adminAccountHealth struct {
+	expired         webSessionExpiry
 	account         domain.Account
 	bucket          string
 	expiresAt       *time.Time
@@ -152,23 +154,35 @@ func (s *Server) accountHealth(account domain.Account, signals store.AccountHeal
 		{signals.WebCiphertext, "icloud_web", !nativeAuthenticated || webmailActive},
 		{signals.AccountCiphertext, "account_web", !nativeAuthenticated},
 	} {
-		if !entry.active || entry.ciphertext == "" {
+		// A schedule may fall back to Web even while the native device is
+		// signed in. Show secondary expiry without downgrading the device.
+		if (!entry.active && !signals.AliasCreationScheduleEnabled) || entry.ciphertext == "" {
 			continue
 		}
 		var session apple.Session
 		if s.cipher == nil {
-			authInvalid = true
+			authInvalid = authInvalid || entry.active
 			continue
 		}
 		raw, err := s.cipher.DecryptAppleSessionForAccount(account.ID, account.LoginID(), entry.channel, entry.ciphertext)
 		if err != nil || json.Unmarshal([]byte(raw), &session) != nil || !strings.EqualFold(session.AppleID, account.LoginID()) {
-			authInvalid = true
+			authInvalid = authInvalid || entry.active
 			continue
 		}
-		if session.HSAChallengeRequired || session.WebVerification != nil {
+		if entry.channel == "icloud_web" && signals.WebState != "unvalidated" && hmesync.ICloudWebSessionExpired(signals.WebState, session, now) {
+			result.expired.web = true
+			authInvalid = authInvalid || entry.active
+		}
+		if entry.active && (session.HSAChallengeRequired || session.WebVerification != nil) {
 			authInvalid = true
 		}
-		if nativeAuthenticated || session.Account == nil || entry.channel == "icloud_web" && signals.AccountCiphertext != "" {
+		if session.Account == nil || entry.channel == "icloud_web" && signals.AccountCiphertext != "" {
+			continue
+		}
+		if nativeAuthenticated {
+			if signals.AliasCreationScheduleEnabled {
+				result.expired.account = hmesync.AccountSessionExpired(session.Account, now)
+			}
 			continue
 		}
 		copied := *session.Account
@@ -197,13 +211,13 @@ func (s *Server) accountHealth(account domain.Account, signals store.AccountHeal
 		authInvalid = true
 	}
 	if !nativeAuthenticated {
-		if signals.WebState == "auth_required" || signals.WebState == "expired" {
+		if hmesync.SessionRejected(signals.WebState) {
 			authInvalid = true
 		}
-		if signals.AccountState == "auth_required" || (signals.AccountState == "expired" && !silentOnDemandAccountWeb) {
+		if signals.AccountState == "auth_required" || (hmesync.SessionRejected(signals.AccountState) && !silentOnDemandAccountWeb) {
 			authInvalid = true
 		}
-	} else if webmailActive && (signals.WebState == "auth_required" || signals.WebState == "expired") {
+	} else if webmailActive && hmesync.SessionRejected(signals.WebState) {
 		authInvalid = true
 	}
 	if accountSessionFound && accountSession != nil {
@@ -211,7 +225,13 @@ func (s *Server) accountHealth(account domain.Account, signals store.AccountHeal
 			authInvalid = true
 		}
 		if !silentOnDemandAccountWeb {
-			if expiry := accountSession.ExpiresAt; !expiry.IsZero() && (result.expiresAt == nil || expiry.Before(*result.expiresAt)) {
+			expiry := accountSession.ExpiresAt
+			refreshable := hmesync.AccountRootSessionRefreshable(accountSession, now)
+			if hmesync.AccountSessionExpired(accountSession, now) {
+				result.expired.account = true
+				authInvalid = true
+			}
+			if !expiry.IsZero() && !refreshable && (result.expiresAt == nil || expiry.Before(*result.expiresAt)) {
 				result.expiresAt = &expiry
 			}
 		}
@@ -553,6 +573,7 @@ func (s *Server) adminAPIListAccountsByHealth(c *gin.Context, role, mailboxType,
 		preResolvedTreeMeta map[int64]applefamily.AccountTreeMeta
 	)
 
+	pageExpiry := make(map[int64]webSessionExpiry)
 	healthFilteringOrSorting := bucket != "" || apsExpiring || spec.Key == "health_bucket" || spec.Key == "credential_expires_at"
 
 	switch {
@@ -588,6 +609,7 @@ func (s *Server) adminAPIListAccountsByHealth(c *gin.Context, role, mailboxType,
 				item := s.accountHealth(a, signals[a.ID], now)
 				dto := s.accountMetadataFromSnapshot(a, domain.FamilySnapshot{})
 				dto.HealthBucket = item.bucket
+				pageExpiry[a.ID] = item.expired
 				dto.applyRiskSignals(signals[a.ID])
 				dto.HasSavedPassword = s.hasSavedPasswordFromCiphertext(a, signals[a.ID].AutoLoginCredentialsCiphertext)
 				if a.Enabled && item.expiresAt != nil {
@@ -661,6 +683,7 @@ func (s *Server) adminAPIListAccountsByHealth(c *gin.Context, role, mailboxType,
 				item := s.accountHealth(a, signals[a.ID], now)
 				dto := s.accountMetadataFromSnapshot(a, domain.FamilySnapshot{})
 				dto.HealthBucket = item.bucket
+				pageExpiry[a.ID] = item.expired
 				dto.applyRiskSignals(signals[a.ID])
 				dto.HasSavedPassword = s.hasSavedPasswordFromCiphertext(a, signals[a.ID].AutoLoginCredentialsCiphertext)
 				dto.CapabilityFocus = capByAccount[a.ID]
@@ -759,6 +782,7 @@ func (s *Server) adminAPIListAccountsByHealth(c *gin.Context, role, mailboxType,
 			dto := s.accountMetadataFromSnapshot(a, domain.FamilySnapshot{})
 			pageIDs = append(pageIDs, a.ID)
 			dto.HealthBucket = item.bucket
+			pageExpiry[a.ID] = item.expired
 			dto.applyRiskSignals(signals[a.ID])
 			dto.HasSavedPassword = s.hasSavedPasswordFromCiphertext(a, signals[a.ID].AutoLoginCredentialsCiphertext)
 			dto.CapabilityFocus = capByAccount[a.ID]
@@ -795,7 +819,7 @@ func (s *Server) adminAPIListAccountsByHealth(c *gin.Context, role, mailboxType,
 			page[i].WebKeepalive = &keepalive
 			continue
 		}
-		keepalive := s.webKeepaliveFromState(persistedKeepalive(state.Web, state.Account), state)
+		keepalive := s.webKeepaliveFromState(state, pageExpiry[page[i].ID])
 		page[i].WebKeepalive = &keepalive
 	}
 	if len(pageAccounts) > 0 {

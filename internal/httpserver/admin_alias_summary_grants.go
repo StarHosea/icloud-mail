@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"icloud-api/internal/domain"
-	"icloud-api/internal/hmesync"
 	"icloud-api/internal/store"
 )
 
@@ -83,45 +81,6 @@ func (s *Server) adminAPIAliasSummary(c *gin.Context, alias domain.Alias) (admin
 		CreatedAt:        adminAPITime(alias.CreatedAt), UpdatedAt: adminAPITime(alias.UpdatedAt),
 		AccountReceiveMode: receiveMode, AccountReceiverID: alias.AccountReceiverID,
 	}, nil
-}
-
-func (s *Server) summaryWebKeepaliveSessionInfo(ctx context.Context, accountID int64) (hmesync.SessionInfo, error) {
-	if s.store == nil {
-		return hmesync.SessionInfo{Status: hmesync.StatusLoginRequired, Health: "login_required"}, nil
-	}
-	web, err := s.store.GetAppleWebSession(ctx, accountID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return hmesync.SessionInfo{}, err
-	}
-	account, err := s.store.GetAppleAccountSession(ctx, accountID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return hmesync.SessionInfo{}, err
-	}
-	return persistedKeepalive(web, account), nil
-}
-
-func persistedKeepalive(webRecord, accountRecord domain.AppleWebSession) hmesync.SessionInfo {
-	read := func(record domain.AppleWebSession) (hmesync.SessionInfo, bool) {
-		info := hmesync.SessionInfo{
-			Status: hmesync.StatusExpired, AppleID: record.AppleID, Region: record.Region,
-			AuthenticatedAt: record.LastValidatedAt, LastRefreshedAt: record.LastValidatedAt,
-			Health: record.RefreshState, NextRefreshAt: record.NextRefreshAt,
-		}
-		if record.Authenticated && record.RefreshState != "login_required" && record.RefreshState != "decrypt_error" {
-			info.Status = hmesync.StatusAuthenticated
-			if info.Health == "" {
-				info.Health = "healthy"
-			}
-		}
-		return info, record.AccountID > 0
-	}
-	web, webOK := read(webRecord)
-	account, accountOK := read(accountRecord)
-	info, ok := mergeWebKeepaliveSessionInfo(web, webOK, account, accountOK)
-	if !ok {
-		info.Status, info.Health = hmesync.StatusLoginRequired, "login_required"
-	}
-	return info
 }
 
 func (s *Server) adminAPIListAliasPage(c *gin.Context, filter store.AliasListFilter) (store.AliasPage, error) {

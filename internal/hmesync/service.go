@@ -1090,9 +1090,17 @@ func (s *Service) GetSession(ctx context.Context, accountID int64) (SessionInfo,
 		return SessionInfo{}, err
 	}
 	session, err := s.decryptSessionForChannel(ctx, record, LocalCodePurposeICloudWeb)
+	var contentErr *sessionContentError
+	if err != nil && !errors.As(err, &contentErr) {
+		return SessionInfo{}, err
+	}
 	if err != nil || !record.Authenticated {
+		status := StatusExpired
+		if err == nil && record.LastValidatedAt == nil && !SessionRejected(record.RefreshState) && session.DSID == "" && session.ValidatedAt.IsZero() && !session.HSAChallengeRequired && session.WebVerification == nil {
+			status = StatusLoginRequired
+		}
 		return SessionInfo{
-			Status:  StatusExpired,
+			Status:  status,
 			AppleID: record.AppleID,
 			Region:  publicRegion(record.Region),
 		}, nil
@@ -1104,8 +1112,8 @@ func (s *Service) GetSession(ctx context.Context, accountID int64) (SessionInfo,
 			info.AuthenticatedAt = cloneTime(state.LastSuccessAt)
 		}
 	}
-	if info.ExpiresAt != nil && !info.ExpiresAt.After(s.now()) {
-		info.Status = StatusExpired
+	if ICloudWebSessionExpired(record.RefreshState, session, s.now()) {
+		info.Status, info.Health = StatusExpired, "login_required"
 	}
 	return info, nil
 }
@@ -1979,6 +1987,10 @@ func (s *Service) loadSession(ctx context.Context, accountID int64) (domain.Appl
 	}
 	session, err := s.decryptSessionForChannel(ctx, record, LocalCodePurposeICloudWeb)
 	if err != nil {
+		var contentErr *sessionContentError
+		if !errors.As(err, &contentErr) {
+			return record, apple.Session{}, err
+		}
 		return record, apple.Session{}, wrapError(CodeSessionExpired, ErrSessionExpired, err)
 	}
 	managed, managedErr := s.readAccountManagementSession(ctx, accountID)
@@ -2276,14 +2288,41 @@ func sessionInfoFromSession(session apple.Session, status string, authenticatedA
 	}
 }
 
+// SessionRejected identifies explicit, persisted authentication failures.
+// A Web row's "login_required" projection concerns its embedded Account only.
+func SessionRejected(refreshState string) bool {
+	switch strings.ToLower(strings.TrimSpace(refreshState)) {
+	case StatusExpired, "auth_required", "revoked", "rejected", "refresh_rejected", "decrypt_error":
+		return true
+	}
+	return false
+}
+
+// ICloudWebSessionExpired only checks definite local failures. A missing
+// cookie expiry or an old validation alone is not proof of rejection.
+func ICloudWebSessionExpired(refreshState string, session apple.Session, now time.Time) bool {
+	if SessionRejected(refreshState) {
+		return true
+	}
+	if strings.TrimSpace(session.DSID) == "" || session.HSAChallengeRequired || session.WebVerification != nil {
+		return true
+	}
+	expires := webAuthCookieExpiry(session)
+	return expires != nil && !expires.After(now)
+}
+
 func sessionInfoFromRecord(record domain.AppleWebSession, session apple.Session, status string) SessionInfo {
 	authenticatedAt := record.CreatedAt
 	if !session.AuthenticatedAt.IsZero() {
 		authenticatedAt = session.AuthenticatedAt
 	}
+	return sessionInfoFromSession(session, status, &authenticatedAt, webAuthCookieExpiry(session))
+}
+
+func webAuthCookieExpiry(session apple.Session) *time.Time {
 	var expiresAt *time.Time
 	for _, cookie := range session.Cookies {
-		if !strings.EqualFold(cookie.Name, "X-APPLE-WEBAUTH-TOKEN") || cookie.Expires.IsZero() {
+		if (!strings.EqualFold(cookie.Name, "X-APPLE-WEBAUTH-TOKEN") && !strings.EqualFold(cookie.Name, "X-APPLE-WEBAUTH-USER")) || cookie.Expires.IsZero() {
 			continue
 		}
 		expires := cookie.Expires.UTC()
@@ -2291,7 +2330,7 @@ func sessionInfoFromRecord(record domain.AppleWebSession, session apple.Session,
 			expiresAt = &expires
 		}
 	}
-	return sessionInfoFromSession(session, status, &authenticatedAt, expiresAt)
+	return expiresAt
 }
 
 func cloneTime(value *time.Time) *time.Time {

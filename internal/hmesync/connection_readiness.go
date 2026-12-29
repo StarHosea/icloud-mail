@@ -78,8 +78,6 @@ func (s *Service) readHMEConnection(ctx context.Context, accountID int64) (hmeCo
 	if err != nil {
 		return x, err
 	}
-	// A retained browser-trust envelope has never established a Web session.
-	// Keep it dormant rather than presenting it as a failed login.
 	var webmail bool
 	webRegionKnown := false
 	webmailAuthPaused := false
@@ -93,9 +91,6 @@ func (s *Service) readHMEConnection(ctx context.Context, accountID int64) (hmeCo
 		material, decodeErr := s.decryptSessionForChannel(ctx, row, LocalCodePurposeICloudWeb)
 		if decodeErr == nil {
 			webRegionKnown = hmeRegion(string(material.Region)) != ""
-			if !row.Authenticated && row.LastValidatedAt == nil && material.ValidatedAt.IsZero() && material.DSID == "" && !material.HSAChallengeRequired && material.WebVerification == nil {
-				web.Status = StatusLoginRequired
-			}
 			webmail = web.Status == StatusAuthenticated && material.MailGatewayURL != "" && !webmailAuthPaused
 		}
 	}
@@ -208,12 +203,11 @@ func (s *Service) readHMEConnection(ctx context.Context, accountID int64) (hmeCo
 			}
 			continue
 		}
-		var pending bool
+		current := &managed
 		if channel == domain.AutoLoginChannelICloudWeb {
-			pending = hasUnsatisfiedChannelDemand(state, x.config.Revision, latestTimePtr(row.LastValidatedAt, web.AuthenticatedAt))
-		} else {
-			pending = s.channelDemandPending(ctx, x.config, channel, state, &managed)
+			current = &web
 		}
+		pending := x.config.Enabled && s.channelDemandPending(ctx, x.config, channel, state, current)
 		if pending || state.Status == "logging_in" || state.Status == "waiting_code" {
 			connecting = true
 			if channel == domain.AutoLoginChannelAppleAccount {

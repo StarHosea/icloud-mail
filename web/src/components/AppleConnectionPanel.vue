@@ -71,7 +71,7 @@
 
         <details
           class="apple-connection-panel__advanced lg-crystal-subrow"
-          :open="advancedExpanded || Boolean(focusedChannel) || isWebmailReceiveMode || webmailNeedsReconnect || !(hmeConnection?.autoConnectCapable || hmeConnection?.localDeviceReady)"
+          :open="advancedExpanded || Boolean(sessionWarning) || Boolean(focusedChannel) || isWebmailReceiveMode || webmailNeedsReconnect || !(hmeConnection?.autoConnectCapable || hmeConnection?.localDeviceReady)"
           @toggle="onAdvancedToggle"
         >
           <summary>{{ tt("旧版 Web 回退（网页登录与保活）", "Legacy Web Fallback (Web Sign-In & Keepalive)") }}</summary>
@@ -107,7 +107,8 @@
             :class="{ 'is-channel-focused': focusedChannel === 'icloud_web' || focusedChannel === 'channels' }"
           >
             <h3>{{ tt("管理与转发 · iCloud 网页", "Manage & Forward · iCloud Web") }}</h3>
-            <p class="field-help">{{ webAuthenticated ? tt("已连接，可停用、删除邮箱或改转发地址。", "Connected for disabling, deleting, and forwarding.") : tt("按需连接，仅在停用、删除或改转发地址时需要。", "On-demand; needed only for disabling, deleting, or forwarding.") }}</p>
+            <p v-if="sessionWarning && sessionWarning.focus !== 'account_web'" class="field-help apple-connection-panel__warn">{{ tt("iCloud Web 会话已过期，请重新登录。", "Your iCloud Web session expired. Sign in again.") }}</p>
+            <p v-else class="field-help">{{ webAuthenticated ? tt("已连接，可停用、删除邮箱或改转发地址。", "Connected for disabling, deleting, and forwarding.") : tt("按需连接，仅在停用、删除或改转发地址时需要。", "On-demand; needed only for disabling, deleting, or forwarding.") }}</p>
             <div class="apple-connection-panel__actions">
               <el-button :disabled="blocked" @click="manageWeb('open-web-login')">{{ webAuthenticated ? tt("重新登录", "Sign In Again") : tt("手动登录", "Sign In") }}</el-button>
               <el-button v-if="webAuthenticated" :disabled="blocked" @click="manageWeb('disconnect-web')">{{ tt("退出登录", "Sign Out") }}</el-button>
@@ -175,7 +176,7 @@ const tt = (zh, en, params = {}) => (_i18n ? _i18n.tt(zh, en, params) : String(z
 const fmtTime = (v, opts) => (typeof formatMod !== "undefined" && typeof formatMod.formatTime === "function" ? formatMod.formatTime(v, opts) : (v ? String(v) : "-"));
 
 const props = defineProps({ accountId: { type: [Number, String], required: true }, account: { type: Object, default: null }, accountLocked: { type: Boolean, default: undefined }, webSession: { type: Object, default: null }, appleIdHint: { type: String, default: "" }, webAuthenticated: Boolean, webmailAuthRequired: Boolean, hmeConnection: { type: Object, default: null }, autoConnecting: Boolean, csrfToken: { type: String, default: "" }, busy: Boolean, focusRequest: { type: Object, default: null } });
-const emit = defineEmits(["busy", "session-change", "open-web-login", "disconnect-web", "auto-connect"]);
+const emit = defineEmits(["refresh-sessions", "busy", "session-change", "open-web-login", "disconnect-web", "auto-connect"]);
 const visible = ref(false), loading = ref(false), localCodeLoading = ref(false), keepaliveLoading = ref(false), localKeepalive = ref(null), error = ref(null), session = ref(null), sessionLoaded = ref(false), step = ref("manage");
 const focusedChannel = ref(""), advancedExpanded = ref(false);
 const appleId = ref(""), password = ref(""), region = ref("global"), code = ref(""), challengeId = ref(""), useLocalDeviceCode = ref(true);
@@ -219,6 +220,7 @@ const isAccountDisabled = computed(() => props.account?.enabled === false || pro
 const isWebmailReceiveMode = computed(() => String(props.account?.receiveMode || props.account?.receive_mode || "").trim().toLowerCase() === "webmail");
 const nativeAuthenticated = computed(() => !isAccountLocked.value && props.hmeConnection?.channels?.appleNative?.status === "authenticated");
 const webmailNeedsReconnect = computed(() => !isAccountLocked.value && Boolean(props.webmailAuthRequired || props.hmeConnection?.requiredAction?.code === "webmail_auth_required"));
+const sessionWarning = computed(() => keepaliveScheduleMod.webSessionWarning(props.account, props.hmeConnection, props.webSession, session.value));
 const statusLabel = computed(() => session.value?.health === "retry_wait" ? tt("等待续期重试", "Waiting to retry renewal") : ({ authenticated: tt("已登录", "Signed in"), expired: tt("需重新登录", "Sign-in required"), verification_required: tt("待验证", "Verification required") }[session.value?.status] || tt("未登录", "Not signed in")));
 
 const canManualKeepalive = computed(() =>
@@ -226,7 +228,7 @@ const canManualKeepalive = computed(() =>
   !isAccountDisabled.value &&
   Boolean(
     props.csrfToken &&
-    (props.hmeConnection?.localDeviceReady || props.hmeConnection?.autoConnectCapable || nativeAuthenticated.value || Boolean(keepaliveText.value)),
+    (props.hmeConnection?.localDeviceReady || props.hmeConnection?.autoConnectCapable || nativeAuthenticated.value || props.webAuthenticated || accountAuthenticated.value || Boolean(keepaliveText.value)),
   ),
 );
 
@@ -324,7 +326,7 @@ const keepaliveMeta = computed(() => {
 const keepaliveText = computed(() => {
   void currentLocale();
   const { enabled, lastAt } = keepaliveMeta.value;
-  if (!enabled && !lastAt) return "";
+  if (sessionWarning.value || !enabled) return "";
   if (lastAt) {
     const formatted = fmtTime(lastAt, { seconds: true });
     if (formatted && formatted !== "-") {
@@ -337,7 +339,7 @@ const keepaliveText = computed(() => {
 const keepaliveNextText = computed(() => {
   void currentLocale();
   const meta = keepaliveMeta.value;
-  if (!meta.enabled && !meta.lastAt && !meta.nextAt) return "";
+  if (sessionWarning.value || !meta.enabled) return "";
   const display = resolveNextKeepaliveDisplay(meta);
   return display ? tt("下次计划：{text}", "Next: {text}", { text: display }) : "";
 });
@@ -345,7 +347,7 @@ const keepaliveNextText = computed(() => {
 const sessionNextRefreshText = computed(() => {
   void currentLocale();
   const cur = session.value;
-  if (!cur || (!cur.nextRefreshAt && !cur.next_refresh_at && cur.status !== "authenticated")) return "";
+  if (cur?.status !== "authenticated") return "";
   const meta = keepaliveMeta.value;
   const merged = {
     ...cur,
@@ -361,7 +363,7 @@ const unifiedBadgeType = computed(() => {
   if (isAccountLocked.value) return "danger";
   if (isAccountDisabled.value) return "info";
   if (props.autoConnecting || props.hmeConnection?.state === "connecting") return "primary";
-  if (webmailNeedsReconnect.value || session.value?.health === "retry_wait" || props.hmeConnection?.state === "retry_wait" || props.hmeConnection?.state === "action_required") return "warning";
+  if (sessionWarning.value || webmailNeedsReconnect.value || session.value?.health === "retry_wait" || props.hmeConnection?.state === "retry_wait" || props.hmeConnection?.state === "action_required") return "warning";
   if (nativeAuthenticated.value || accountAuthenticated.value || props.webAuthenticated || props.hmeConnection?.operations?.create || props.hmeConnection?.operations?.sync) return "success";
   return "info";
 });
@@ -369,6 +371,7 @@ const unifiedShortState = computed(() => {
   if (isAccountLocked.value) return tt("已封禁", "Locked");
   if (isAccountDisabled.value) return tt("已停用", "Disabled");
   if (props.autoConnecting || props.hmeConnection?.state === "connecting") return tt("正在自动连接", "Connecting…");
+  if (sessionWarning.value) return sessionWarning.value.label;
   if (webmailNeedsReconnect.value) return tt("网页收件待重连", "Webmail Reconnect Needed");
   if ((nativeAuthenticated.value || accountAuthenticated.value) && props.webAuthenticated) return tt("全部就绪", "All Connected");
   if (nativeAuthenticated.value) return tt("设备已就绪", "Device Ready");
@@ -381,6 +384,7 @@ const unifiedStatusText = computed(() => {
   if (isAccountLocked.value) return `${prefix}${tt("账号已封禁", "Account Locked")}`;
   if (isAccountDisabled.value) return `${prefix}${tt("账号已停用", "Account Disabled")}`;
   if (props.autoConnecting || props.hmeConnection?.state === "connecting") return `${prefix}${tt("正在自动连接…", "Connecting…")}`;
+  if (sessionWarning.value) return `${prefix}${sessionWarning.value.label}`;
   if (webmailNeedsReconnect.value) return `${prefix}${tt("目录正常，网页收件需重连", "Directory OK · Webmail needs reconnect")}`;
   if (nativeAuthenticated.value && props.webAuthenticated) return `${prefix}${tt("设备与网页均已连接", "Device & Web Connected")}`;
   if (nativeAuthenticated.value) return `${prefix}${tt("设备已连接", "Device Connected")}`;
@@ -406,6 +410,7 @@ const unifiedSubHint = computed(() => {
     if (!/[\u4e00-\u9fff]/.test(rawMsg) || currentLocale() !== "en-US") return rawMsg;
     return tt(rawMsg, "Additional verification or sign-in is needed.");
   }
+  if (sessionWarning.value) return "";
   if ((nativeAuthenticated.value || accountAuthenticated.value || props.hmeConnection?.operations?.create) && !props.webAuthenticated) {
     return tt("同步与创建正常；需要停用或改转发时再连网页即可。", "Sync & creation ready; connect web anytime if needed.");
   }
@@ -439,20 +444,31 @@ async function triggerKeepalive() {
     const meta = await keepaliveAccountWebSession(targetAccountId, props.csrfToken);
     if (!current()) return;
     localKeepalive.value = meta;
-    ElMessage.success(tt("网页会话已完成保活续期", "Web session keepalive renewed"));
+    if (meta.failedChannels?.length) {
+      const name = meta.failedChannels[0] === "icloud_web" ? "iCloud Web" : "Apple Account";
+      ElMessage.warning(tt("{name} 续期失败，请检查该通道的登录状态", "{name} renewal failed. Check its sign-in status.", { name }));
+    } else {
+      ElMessage.success(tt("网页会话已完成保活续期", "Web session keepalive renewed"));
+    }
     await load();
-    if (current()) emitApprovalChanged({ source: "apple-connection-keepalive", accountId: targetAccountId });
   } catch (e) {
     if (current()) error.value = e;
   } finally {
-    if (current()) keepaliveLoading.value = false;
+    if (current()) {
+      keepaliveLoading.value = false;
+      emit("refresh-sessions");
+      emitApprovalChanged({ source: "apple-connection-keepalive", accountId: targetAccountId });
+    }
   }
 }
 function connectionTime(value) { const formatted = fmtTime(value, { seconds: true }); return formatted === "-" ? tt("待确认", "Pending") : formatted; }
 const blocked = computed(() => props.busy || loading.value);
 let alive = true, generation = 0, sessionRequest = 0;
 function guard() { const g = generation, id = props.accountId; return () => alive && g === generation && id === props.accountId; }
-function publish() { emit("session-change", session.value); }
+function publish() {
+  emit("session-change", session.value);
+  if (loading.value) emit("refresh-sessions");
+}
 function clearSecrets() { password.value = ""; code.value = ""; challengeId.value = ""; verification.value = null; }
 function applyVerification(info) {
   verification.value = info || null;
@@ -643,6 +659,9 @@ async function logoutAccount() {
   } catch (e) { if (current()) error.value = e; }
   finally { if (current()) loading.value = false; }
 }
+watch(() => props.account?.webKeepalive, () => {
+  localKeepalive.value = null;
+});
 watch(isAccountLocked, (locked) => {
   if (locked) {
     visible.value = false;
@@ -659,7 +678,7 @@ watch(
     if (!props.accountId || loading.value) return;
     if (
       (nextState !== prevState && nextState === "ready") ||
-      (nextAccountStatus !== prevAccountStatus && nextAccountStatus === "authenticated")
+      (nextAccountStatus !== prevAccountStatus && Boolean(prevAccountStatus))
     ) {
       void load();
     }

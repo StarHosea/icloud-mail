@@ -13,6 +13,10 @@ import (
 	"icloud-api/internal/store"
 )
 
+// Session consumers must not use rejected material. Status readers can
+// still distinguish a rejected login from an account that never signed in.
+var errRejectedAccountSession = fmt.Errorf("rejected Apple Account session: %w", store.ErrNotFound)
+
 type accountSessionRepository interface {
 	GetAppleAccountSession(context.Context, int64) (domain.AppleWebSession, error)
 	UpsertAppleAccountSession(context.Context, domain.AppleWebSession) (domain.AppleWebSession, error)
@@ -50,11 +54,21 @@ func (s *Service) readAccountManagementSession(ctx context.Context, id int64) (*
 			return nil, err
 		}
 		if err == nil {
-			if !record.Authenticated || record.RefreshState == "revoked" {
+			if SessionRejected(record.RefreshState) {
+				return nil, errRejectedAccountSession
+			}
+			if !record.Authenticated {
+				if record.LastValidatedAt != nil {
+					return nil, errRejectedAccountSession
+				}
 				return nil, store.ErrNotFound
 			}
 			envelope, err := s.decryptSessionForChannel(ctx, record, LocalCodePurposeAccountWeb)
 			if err != nil {
+				var contentErr *sessionContentError
+				if !errors.As(err, &contentErr) {
+					return nil, err
+				}
 				return nil, wrapError(CodeAccountSessionExpired, ErrSessionExpired, err)
 			}
 			managed, current = envelope.Account, record
@@ -66,14 +80,7 @@ func (s *Service) readAccountManagementSession(ctx context.Context, id int64) (*
 	}
 	if err == nil && record.Authenticated && record.RefreshState != "revoked" {
 		web, decodeErr := s.decryptSessionForChannel(ctx, record, LocalCodePurposeICloudWeb)
-		newer := record.UpdatedAt.After(current.UpdatedAt)
-		if managed != nil && web.Account != nil && (!managed.UpdatedAt.IsZero() || !web.Account.UpdatedAt.IsZero()) {
-			// Web mail/directory writes can carry older embedded ACC cookies.
-			// Compare the management checkpoint, not the outer Web write time.
-			newer = web.Account.UpdatedAt.After(managed.UpdatedAt)
-		}
-		if decodeErr == nil && web.Account != nil && sameEmail(web.AppleID, web.Account.AppleID) &&
-			(managed == nil || sameEmail(managed.AppleID, web.Account.AppleID) && newer) {
+		if decodeErr == nil && preferEmbeddedAccount(web, record, managed, current) {
 			managed = web.Account
 		}
 	}
@@ -81,6 +88,24 @@ func (s *Service) readAccountManagementSession(ctx context.Context, id int64) (*
 		return nil, store.ErrNotFound
 	}
 	return managed, nil
+}
+
+func preferEmbeddedAccount(web apple.Session, record domain.AppleWebSession, managed *apple.AccountSession, current domain.AppleWebSession) bool {
+	if web.Account == nil || !sameEmail(web.AppleID, web.Account.AppleID) {
+		return false
+	}
+	if managed == nil {
+		return true
+	}
+	if !sameEmail(managed.AppleID, web.Account.AppleID) {
+		return false
+	}
+	// Webmail writes can carry older management cookies. Compare the inner
+	// checkpoint unless both envelopes predate that field.
+	if !managed.UpdatedAt.IsZero() || !web.Account.UpdatedAt.IsZero() {
+		return web.Account.UpdatedAt.After(managed.UpdatedAt)
+	}
+	return record.UpdatedAt.After(current.UpdatedAt)
 }
 
 // readAccountManagementSessionForSignIn preserves any persisted TrustToken from
@@ -166,6 +191,10 @@ func (s *Service) fallbackSignInTrustToken(ctx context.Context, id int64, appleI
 }
 
 func (s *Service) saveAccountManagementSession(ctx context.Context, id int64, managed apple.AccountSession) error {
+	return s.saveAccountManagementSessionAt(ctx, id, managed, s.now().UTC())
+}
+
+func (s *Service) saveAccountManagementSessionAt(ctx context.Context, id int64, managed apple.AccountSession, confirmedAt time.Time) error {
 	repo, ok := s.repo.(accountSessionRepository)
 	if !ok {
 		// Compatibility for adapters implementing only the original repository.
@@ -190,9 +219,8 @@ func (s *Service) saveAccountManagementSession(ctx context.Context, id int64, ma
 	if err != nil {
 		return fmt.Errorf("encrypt Apple Account session: %w", err)
 	}
-	now := s.now().UTC()
 	authenticated := !managed.RefreshRejected && strings.TrimSpace(managed.APIKey) != "" && !managed.AuthenticatedAt.IsZero()
-	validatedAt := &now
+	validatedAt := &confirmedAt
 	if !authenticated || managed.RefreshFailures > 0 {
 		// 失败/拒绝检查点不伪造最新验证时间，保留既有 LastValidatedAt（或回退到历史刷新/登录时间）。
 		validatedAt = nil
@@ -213,7 +241,7 @@ func (s *Service) saveAccountManagementSession(ctx context.Context, id int64, ma
 	}, apple.Session{Account: &managed}))
 	if err == nil {
 		if authenticated && managed.RefreshFailures == 0 && len(managed.Cookies) > 0 {
-			s.markWebCapabilityReady(ctx, id, LocalCodePurposeAccountWeb, now)
+			s.markWebCapabilityReady(ctx, id, LocalCodePurposeAccountWeb, confirmedAt)
 		}
 		s.syncAuthoritativeAutoLoginRegion(ctx, id, publicRegion(string(region)))
 		s.NotifyAutomaticLogin(id)

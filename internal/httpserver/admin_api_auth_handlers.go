@@ -92,22 +92,13 @@ func (s *Server) adminAPIKeepAliveWebSession(c *gin.Context) {
 		return
 	}
 	snap := s.hmeSyncSnapshot()
-	info, ok := safeWebKeepaliveSessionInfo(c.Request.Context(), snap, id)
+	info, ok := safeHMESessionInfo(ctx, snap, id)
 	data := gin.H{}
 	if channels != nil {
 		data["channels"] = channels
 	}
-	if !ok {
-		var err error
-		info, err = snap.GetSession(c.Request.Context(), id)
-		if err != nil && channels == nil {
-			s.writeAdminAPIStoreReadError(c, err)
-			return
-		}
-		ok = err == nil
-	}
-	if ok {
-		data["web_keepalive"] = s.buildWebKeepaliveDTO(ctx, id, info)
+	if ok || s.store != nil {
+		data["web_keepalive"] = s.buildWebKeepaliveDTO(ctx, id, info.Status)
 	}
 	if admin := mustSession(c); admin.AdminID > 0 {
 		status := "success"
@@ -617,13 +608,11 @@ func (s *Server) adminAPIAccountDetailPage(
 		return adminAPIAccountDetailDTO{}, err
 	}
 	var appleSession *adminAPIAppleSessionDTO
-	var summaryInfo hmesync.SessionInfo
 	if risk.State == domain.RiskStateFrozenLocked {
 		appleSession = adminAPIAppleSessionFromInfoAt(hmesync.SessionInfo{Status: "locked", Health: "locked"}, s.now())
-	} else if len(contexts) > 0 && adminAPIAliasSummaryRequested(contexts[0]) {
-		summaryInfo, err = s.summaryWebKeepaliveSessionInfo(ctx, id)
-		appleSession = adminAPIAppleSessionFromInfoAt(summaryInfo, s.now())
 	} else {
+		// The summary view only changes alias credential visibility. apple_session
+		// must always describe iCloud Web, never the healthier of two channels.
 		appleSession, err = s.adminAPIAppleSession(ctx, id)
 	}
 	if err != nil {
@@ -633,14 +622,9 @@ func (s *Server) adminAPIAccountDetailPage(
 	if err != nil {
 		return adminAPIAccountDetailDTO{}, err
 	}
-	accountDTO := adminAPIAccountFromDomain(account)
-	if risk.State == domain.RiskStateFrozenLocked {
-		accountDTO = s.adminAPIAccountMetadata(ctx, account)
-	} else if len(contexts) == 0 || !adminAPIAliasSummaryRequested(contexts[0]) {
-		accountDTO = s.adminAPIAccountFromDomain(account)
-	} else {
-		accountDTO = s.adminAPIAccountMetadata(ctx, account)
-		keepalive := s.buildWebKeepaliveDTO(ctx, id, summaryInfo)
+	accountDTO := s.adminAPIAccountMetadata(ctx, account)
+	if risk.State != domain.RiskStateFrozenLocked {
+		keepalive := s.buildWebKeepaliveDTO(ctx, id, appleSessionStatus(appleSession))
 		accountDTO.WebKeepalive = &keepalive
 	}
 	accountDTO.applyRiskSignals(store.AccountHealthSignals{RiskState: risk.State, RiskReasonCode: risk.ReasonCode, RiskReasonDetail: risk.ReasonDetail})
@@ -745,6 +729,15 @@ func appleSessionStatus(session *adminAPIAppleSessionDTO) string {
 
 func (s *Server) effectiveAutoCreateAppleStatus(ctx context.Context, accountID int64, fallbackStatus string) string {
 	if fallbackStatus == hmesync.StatusAuthenticated {
+		return fallbackStatus
+	}
+	// Scheduler availability includes cooldowns. A temporary pause does not
+	// invalidate an otherwise usable sign-in.
+	if service, ok := s.hmeSyncSnapshot().(hmeConnectionService); ok {
+		connection, err := service.GetHMEConnection(ctx, accountID)
+		if err == nil && connection.Operations.Create {
+			return hmesync.StatusAuthenticated
+		}
 		return fallbackStatus
 	}
 	if native, err := s.store.GetNativeSession(ctx, accountID); err == nil && native.Status == "authenticated" {
