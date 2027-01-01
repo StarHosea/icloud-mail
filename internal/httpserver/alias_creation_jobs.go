@@ -356,8 +356,8 @@ func (s *Server) runAliasCreationJob(waitCtx context.Context, creator manualChan
 		// A user stop only wakes the waiting loop. Let the current reservation
 		// finish and persist its result before stopping subsequent work. Do not
 		// hold credentialRotationMu across slow upstream HTTP calls.
-		createCtx, cancel := context.WithTimeout(context.WithoutCancel(waitCtx), 90*time.Second)
-		a, err := creator.ProbeAliasWithChannel(createCtx, j.AccountID, j.Channel)
+		createCtx, cancel := context.WithTimeout(context.WithoutCancel(waitCtx), 150*time.Second)
+		a, err := s.probeAliasWithSessionRecovery(createCtx, creator, j.AccountID, j.Channel)
 		cancel()
 		if err != nil {
 			apiErr := classifyManualAliasError(err)

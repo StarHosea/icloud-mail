@@ -50,6 +50,7 @@ type automaticLoginAttempt struct {
 	proactive          bool
 	manual             bool
 	signInWindowActive bool
+	proxyFailoverTried bool
 	routeKey           string
 }
 
@@ -947,9 +948,10 @@ func isAutoLoginProxyFailoverError(err error) bool {
 }
 
 func (s *Service) switchAutoLoginAttemptProxyInPlace(ctx context.Context, attempt *automaticLoginAttempt) bool {
-	if ctx.Err() != nil || attempt == nil {
+	if ctx.Err() != nil || attempt == nil || attempt.proxyFailoverTried {
 		return false
 	}
+	attempt.proxyFailoverTried = true
 	if !s.failoverAccountProxyOnUpstreamFailure(ctx, attempt.account, attempt.channel) {
 		return false
 	}
@@ -1142,7 +1144,7 @@ func (s *Service) finishAutomaticLogin(ctx context.Context, attempt *automaticLo
 			isServerError := transportFailure.StatusCode >= 500
 			isWebExchangeOp := transportFailure.Op == "exchange Apple session token" || transportFailure.Op == "validate Apple session"
 			tryFailover := func() {
-				if state.Failures < 1 || state.Failures > 6 {
+				if attempt.proxyFailoverTried || state.Failures < 1 || state.Failures > 6 {
 					return
 				}
 				retryable5xx := isServerError &&

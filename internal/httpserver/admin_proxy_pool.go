@@ -167,7 +167,14 @@ func (s *Server) verifyPoolSpareForTarget(ctx context.Context, id int64, targetA
 	return raw, true
 }
 
-func poolAppleHTTPSReachable(ctx context.Context, proxy netproxy.Config, urls ...string) bool {
+type appleHTTPProbeSpec struct {
+	method  string
+	url     string
+	headers map[string]string
+	body    string
+}
+
+func poolAppleHTTPSReachable(ctx context.Context, proxy netproxy.Config, specs ...appleHTTPProbeSpec) bool {
 	rt, err := proxy.ForProbe().AppleHTTPTransport()
 	if err != nil {
 		return false
@@ -179,18 +186,24 @@ func poolAppleHTTPSReachable(ctx context.Context, proxy netproxy.Config, urls ..
 	}()
 	client := &http.Client{
 		Transport: rt,
-		Timeout:   7 * time.Second,
+		Timeout:   5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	for _, u := range urls {
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	for _, spec := range specs {
+		var body io.Reader
+		if spec.body != "" {
+			body = strings.NewReader(spec.body)
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, spec.method, spec.url, body)
 		if reqErr != nil {
 			return false
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15")
-		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+		for k, v := range spec.headers {
+			req.Header.Set(k, v)
+		}
 		resp, doErr := client.Do(req)
 		if doErr != nil {
 			return false
@@ -210,15 +223,30 @@ func poolTargetReachable(ctx context.Context, proxy netproxy.Config, targetAddre
 		return true
 	}
 	if port == "443" {
+		portalProbe := appleHTTPProbeSpec{
+			method: http.MethodGet,
+			url:    "https://account.apple.com/account/manage/section/privacy",
+			headers: map[string]string{
+				"Accept": "text/html,application/xhtml+xml",
+			},
+		}
+		idmsaPostProbe := appleHTTPProbeSpec{
+			method: http.MethodPost,
+			url:    "https://idmsa.apple.com/appleauth/auth/verify/device/key/challenge",
+			body:   `{"passkeyAutofill":false}`,
+			headers: map[string]string{
+				"Accept":             "application/json, text/javascript, */*; q=0.01",
+				"Content-Type":       "application/json",
+				"Origin":             "https://idmsa.apple.com",
+				"Referer":            "https://idmsa.apple.com/",
+				"X-Apple-Widget-Key": "af1139274f266b22b68c2a3e7ad932cb3c0bbe854e13a79af78dcc73136882c3",
+			},
+		}
 		switch {
 		case strings.EqualFold(host, "account.apple.com") || strings.EqualFold(host, "appleid.apple.com"):
-			return poolAppleHTTPSReachable(ctx, proxy,
-				"https://account.apple.com/account/manage/section/privacy",
-				"https://appleid.apple.com/account/manage/gs/ws/token",
-				"https://idmsa.apple.com/appleauth/auth",
-			)
+			return poolAppleHTTPSReachable(ctx, proxy, portalProbe, idmsaPostProbe)
 		case strings.EqualFold(host, "idmsa.apple.com"):
-			return poolAppleHTTPSReachable(ctx, proxy, "https://idmsa.apple.com/appleauth/auth")
+			return poolAppleHTTPSReachable(ctx, proxy, idmsaPostProbe)
 		}
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -486,7 +514,13 @@ func (s *Server) switchPoolProxyWithTarget(ctx context.Context, id, accountID, r
 	}
 	candidates := append(spares, retry...)
 	slices.SortStableFunc(candidates, func(a, b store.ProxyPoolItem) int { return loc.Rank(a.Country) - loc.Rank(b.Country) })
+	const maxAutoFailoverProbeCandidates = 12
+	probed := 0
 	for _, spare := range candidates {
+		if !takeAccountLock && probed >= maxAutoFailoverProbeCandidates {
+			break
+		}
+		probed++
 		candidate := spare.ID
 		if ctx.Err() != nil {
 			return netproxy.Config{}, ctx.Err()

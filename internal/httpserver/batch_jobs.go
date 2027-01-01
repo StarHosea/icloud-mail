@@ -505,7 +505,7 @@ func (s *Server) executeBatchItem(ctx context.Context, job store.BatchJob, item 
 			if !ok {
 				return "", errors.New("HME creation unavailable")
 			}
-			alias, err = creator.ProbeAliasWithChannel(ctx, item.AccountID, "auto")
+			alias, err = s.probeAliasWithSessionRecovery(ctx, creator, item.AccountID, "auto")
 		}
 		if err != nil {
 			return "", err
