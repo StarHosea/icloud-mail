@@ -22,6 +22,7 @@ import {
   buildAliasExportText,
 } from "../../utils/aliasExport.js";
 import {
+  accountAliasDeletionState,
   createAliasDeletionController,
   createAliasDeletionStorage,
   isAliasDeletionJobActive,
@@ -740,6 +741,7 @@ export function useAccountAliases({
     if (
       !isViewActive() ||
       !auth.state.username ||
+      deletionState.value.batchDeleteBlocked ||
       isCustomMailbox.value ||
       loading.value ||
       getDetailMutationPending()
@@ -774,6 +776,7 @@ export function useAccountAliases({
         controller !== deletionController ||
         username !== auth.state.username ||
         contextKey !== detailRequestKey() ||
+        deletionState.value.batchDeleteBlocked ||
         deletionState.value.blocked ||
         ids.length !== selectedAliasIds.value.length ||
         !ids.every((id) => selectedAliasRecords.value.has(id))
@@ -782,26 +785,30 @@ export function useAccountAliases({
       }
       await controller.submit(ids, auth.state.csrfToken);
     } catch (error) {
-      if (!confirmationCancelled(error)) {
+      if (controller === deletionController && !confirmationCancelled(error)) {
         showRequestError(error, tt("批量删除提交失败。", "Failed to submit batch deletion."));
       }
     } finally {
-      batchDeleteConfirming.value = false;
-      if (isViewActive()) void loadDetail({ silent: true });
+      if (controller === deletionController) {
+        batchDeleteConfirming.value = false;
+        if (isViewActive()) void loadDetail({ silent: true });
+      }
     }
   }
 
   function makeDeletionController() {
     const username = auth.state.username;
+    const accountId = detailRouteKey();
     let refreshedTerminal = "";
     const seenActiveJobs = new Set();
     return createAliasDeletionController({
       startJob: startAliasDeletionJob,
-      getJob: getAliasDeletionJob,
-      getLatestJob: getLatestAliasDeletionJob,
+      getJob: (id, options) => getAliasDeletionJob(id, { ...options, accountId }),
+      getLatestJob: (options) => getLatestAliasDeletionJob({ ...options, accountId }),
       storage: createAliasDeletionStorage(ADMIN_BASE_PATH, username),
-      onChange: (state) => {
-        if (!isViewActive() || auth.state.username !== username) return;
+      onChange: (next) => {
+        if (!isCurrentAccount(accountId) || auth.state.username !== username) return;
+        const state = accountAliasDeletionState(next, accountId);
         const previousJob = deletionState.value.job;
         if (state.job && (isAliasDeletionJobActive(state.job) || state.uncertain || state.submitting)) {
           seenActiveJobs.add(state.job.jobId);
@@ -829,8 +836,9 @@ export function useAccountAliases({
 
   function initDeletionController() {
     deletionController?.stop();
+    batchDeleteConfirming.value = false;
     deletionController = makeDeletionController();
-    deletionState.value = deletionController.getState();
+    deletionState.value = accountAliasDeletionState(deletionController.getState(), detailRouteKey());
     if (isViewActive() && auth.state.username) void deletionController.start();
   }
 

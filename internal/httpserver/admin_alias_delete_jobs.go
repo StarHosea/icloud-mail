@@ -64,6 +64,7 @@ type aliasDeletionJobKey struct {
 
 type adminAPIAliasDeletionJobDTO struct {
 	adminAPIAliasBatchDeleteDTO
+	AccountID int64                          `json:"account_id,omitempty"`
 	JobID     string                         `json:"job_id"`
 	Status    string                         `json:"status"`
 	Processed int                            `json:"processed"`
@@ -202,7 +203,6 @@ func (s *Server) adminAPIStartAliasDeletionJob(c *gin.Context, admin domain.Sess
 	if !ok {
 		return
 	}
-	aliasAccountIDs := make(map[int64]int64, len(input.AliasIDs))
 	job = domain.AliasDeletionJob{
 		ID: input.OperationID, AdminID: admin.AdminID, RequestID: requestID(c),
 		Status: domain.AliasDeletionJobQueued, CreatedAt: s.now().UTC(), UpdatedAt: s.now().UTC(),
@@ -210,8 +210,7 @@ func (s *Server) adminAPIStartAliasDeletionJob(c *gin.Context, admin domain.Sess
 	}
 	for _, id := range input.AliasIDs {
 		alias := aliases[id]
-		aliasAccountIDs[id] = alias.AccountID
-		job.Items = append(job.Items, domain.AliasDeletionJobItem{ID: id, Address: alias.Address})
+		job.Items = append(job.Items, domain.AliasDeletionJobItem{ID: id, AccountID: alias.AccountID, Address: alias.Address})
 	}
 	rawSession, err := c.Cookie(sessionCookie)
 	if err != nil {
@@ -261,7 +260,7 @@ func (s *Server) adminAPIStartAliasDeletionJob(c *gin.Context, admin domain.Sess
 	runtime.wg.Add(1)
 	workerContext := netproxy.WithoutManualEgress(runtime.ctx)
 	// Copy before starting the worker: the worker mutates its own item slice.
-	dto := adminAPIAliasDeletionJobFromRecord(job)
+	dto := adminAPIAliasDeletionJobFromRecord(job, nil)
 	job.Items = append([]domain.AliasDeletionJobItem(nil), job.Items...)
 	runtime.mu.Unlock()
 	go func() {
@@ -271,7 +270,7 @@ func (s *Server) adminAPIStartAliasDeletionJob(c *gin.Context, admin domain.Sess
 			runtime.mu.Unlock()
 			runtime.wg.Done()
 		}()
-		s.runAliasDeletionJob(workerContext, job, admin, sessionHash, ip, aliasAccountIDs)
+		s.runAliasDeletionJob(workerContext, job, admin, sessionHash, ip)
 	}()
 	c.Set(publicationDetachedAdmissionKey, true)
 	writeAdminAPIData(c, http.StatusAccepted, dto)
@@ -291,7 +290,7 @@ func (s *Server) adminAPIReplyExistingAliasDeletionJob(c *gin.Context, job domai
 		writeAdminAPIError(c, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "该任务编号已经用于其他删除选择，请使用原任务查看结果")
 		return
 	}
-	writeAdminAPIData(c, http.StatusAccepted, s.adminAPIAliasDeletionJobSnapshot(job))
+	writeAdminAPIData(c, http.StatusAccepted, s.adminAPIAliasDeletionJobSnapshot(job, nil))
 }
 
 func aliasDeletionJobActive(status string) bool {
@@ -310,7 +309,7 @@ func (s *Server) adminAPIGetAliasDeletionJob(c *gin.Context) {
 		s.writeAdminAPIStoreReadError(c, err)
 		return
 	}
-	writeAdminAPIData(c, http.StatusOK, s.adminAPIAliasDeletionJobSnapshot(job))
+	s.writeAliasDeletionJobSnapshot(c, job)
 }
 
 func (s *Server) adminAPIGetLatestAliasDeletionJob(c *gin.Context) {
@@ -327,10 +326,18 @@ func (s *Server) adminAPIGetLatestAliasDeletionJob(c *gin.Context) {
 		s.writeAdminAPIInternalError(c, err)
 		return
 	}
-	writeAdminAPIData(c, http.StatusOK, s.adminAPIAliasDeletionJobSnapshot(job))
+	s.writeAliasDeletionJobSnapshot(c, job)
 }
 
-func adminAPIAliasDeletionJobFromRecord(job domain.AliasDeletionJob) adminAPIAliasDeletionJobDTO {
+func (s *Server) writeAliasDeletionJobSnapshot(c *gin.Context, job domain.AliasDeletionJob) {
+	accountID, ok := adminAPIOptionalPositiveInt64(c, "account_id")
+	if !ok {
+		return
+	}
+	writeAdminAPIData(c, http.StatusOK, s.adminAPIAliasDeletionJobSnapshot(job, accountID))
+}
+
+func adminAPIAliasDeletionJobFromRecord(job domain.AliasDeletionJob, accountID *int64) adminAPIAliasDeletionJobDTO {
 	startedAt := ""
 	if job.StartedAt != nil && !job.StartedAt.IsZero() {
 		startedAt = job.StartedAt.UTC().Format(time.RFC3339Nano)
@@ -339,10 +346,22 @@ func adminAPIAliasDeletionJobFromRecord(job domain.AliasDeletionJob) adminAPIAli
 		JobID: job.ID, Status: job.Status, RequestID: job.RequestID,
 		CreatedAt: job.CreatedAt.UTC().Format(time.RFC3339Nano), StartedAt: startedAt, UpdatedAt: job.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		adminAPIAliasBatchDeleteDTO: adminAPIAliasBatchDeleteDTO{
-			Requested: len(job.Items), Results: make([]adminAPIAliasBatchDeleteItemDTO, 0, len(job.Items)),
+			Results: []adminAPIAliasBatchDeleteItemDTO{},
 		},
 	}
 	for _, item := range job.Items {
+		// Keep the global ID/status for submission locking, but never attribute
+		// legacy items without an owner to a particular account.
+		if accountID != nil && item.AccountID != *accountID {
+			continue
+		}
+		dto.Requested++
+		// Identify single-account submissions even before the first result arrives.
+		if dto.Requested == 1 {
+			dto.AccountID = item.AccountID
+		} else if item.AccountID != dto.AccountID {
+			dto.AccountID = 0
+		}
 		if !item.Done && job.Status != domain.AliasDeletionJobInterrupted {
 			continue
 		}
@@ -372,16 +391,18 @@ func adminAPIAliasDeletionJobFromRecord(job domain.AliasDeletionJob) adminAPIAli
 
 // Cooldown deadlines are process diagnostics, not completed item outcomes.
 // After a restart durable jobs become interrupted and no stale wait is shown.
-func (s *Server) adminAPIAliasDeletionJobSnapshot(job domain.AliasDeletionJob) adminAPIAliasDeletionJobDTO {
-	dto := adminAPIAliasDeletionJobFromRecord(job)
-	if !aliasDeletionJobActive(job.Status) {
+func (s *Server) adminAPIAliasDeletionJobSnapshot(job domain.AliasDeletionJob, accountID *int64) adminAPIAliasDeletionJobDTO {
+	dto := adminAPIAliasDeletionJobFromRecord(job, accountID)
+	if dto.Requested == 0 || !aliasDeletionJobActive(job.Status) {
 		return dto
 	}
 	key := aliasDeletionJobKey{adminID: job.AdminID, id: job.ID}
 	runtime := &s.aliasDeletionJobs
 	runtime.mu.Lock()
 	for _, wait := range runtime.waits[key] {
-		dto.Waits = append(dto.Waits, wait)
+		if accountID == nil || wait.AccountID == *accountID {
+			dto.Waits = append(dto.Waits, wait)
+		}
 	}
 	runtime.mu.Unlock()
 	sort.Slice(dto.Waits, func(i, j int) bool { return dto.Waits[i].AccountID < dto.Waits[j].AccountID })
@@ -486,7 +507,7 @@ func (s *Server) aliasDeletionSessionValid(ctx context.Context, sessionHash []by
 	return s.aliasDeletionAuthorized(ctx, sessionHash, admin, []int64{accountID})
 }
 
-func (s *Server) runAliasDeletionJob(parent context.Context, job domain.AliasDeletionJob, admin domain.Session, sessionHash []byte, ip string, aliasAccountIDs map[int64]int64) {
+func (s *Server) runAliasDeletionJob(parent context.Context, job domain.AliasDeletionJob, admin domain.Session, sessionHash []byte, ip string) {
 	ctx, cancel := context.WithTimeout(netproxy.WithoutManualEgress(parent), aliasDeletionJobTimeout)
 	defer cancel()
 	defer func() {
@@ -523,11 +544,10 @@ func (s *Server) runAliasDeletionJob(parent context.Context, job domain.AliasDel
 	st := s.aliasDeletionStore()
 	// Pre-collect and retain alias -> accountID mapping before any deletion occurs.
 	// Once an alias is physically deleted locally, GetAlias would return ErrNotFound.
-	accountByAlias := make(map[int64]int64, len(job.Items))
 	accountSeen := make(map[int64]struct{}, len(job.Items))
 	allAccountIDs := make([]int64, 0, len(job.Items))
-	for _, item := range job.Items {
-		accountID := aliasAccountIDs[item.ID]
+	for i, item := range job.Items {
+		accountID := item.AccountID
 		if accountID < 1 {
 			alias, aliasErr := st.GetAlias(ctx, item.ID)
 			if aliasErr != nil || alias.AccountID < 1 {
@@ -535,8 +555,8 @@ func (s *Server) runAliasDeletionJob(parent context.Context, job domain.AliasDel
 				return
 			}
 			accountID = alias.AccountID
+			job.Items[i].AccountID = accountID
 		}
-		accountByAlias[item.ID] = accountID
 		if _, exists := accountSeen[accountID]; !exists {
 			accountSeen[accountID] = struct{}{}
 			allAccountIDs = append(allAccountIDs, accountID)
@@ -609,7 +629,7 @@ func (s *Server) runAliasDeletionJob(parent context.Context, job domain.AliasDel
 			if candidate.Done {
 				continue
 			}
-			accID := accountByAlias[candidate.ID]
+			accID := candidate.AccountID
 			if _, ok := pendingSeen[accID]; !ok {
 				pendingSeen[accID] = struct{}{}
 				pendingAccounts = append(pendingAccounts, accID)
@@ -667,11 +687,11 @@ func (s *Server) runAliasDeletionJob(parent context.Context, job domain.AliasDel
 			outcomes, runErr = batch.DeleteAliases(ctx, ids)
 		}
 	} else {
-		for _, id := range ids {
+		for i, id := range ids {
 			if ctx.Err() != nil {
 				break
 			}
-			if !s.aliasDeletionAuthorized(ctx, sessionHash, admin, []int64{accountByAlias[id]}) {
+			if !s.aliasDeletionAuthorized(ctx, sessionHash, admin, []int64{job.Items[i].AccountID}) {
 				runErr = errors.New("alias deletion authorization expired")
 				cancel()
 				s.logger.Warn("删除任务因会话或权限失效而终止", "job_id", job.ID, "alias_id", id)

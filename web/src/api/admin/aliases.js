@@ -532,16 +532,14 @@ export async function startAliasDeletionJob(ids, operationId, csrfToken, options
 }
 
 export async function getAliasDeletionJob(jobId, options = {}) {
+  const query = options.accountId ? `?account_id=${encodeURIComponent(options.accountId)}` : "";
   const data = await apiRequest(
-    `/aliases/batch/jobs/${encodeURIComponent(jobId)}`,
+    `/aliases/batch/jobs/${encodeURIComponent(jobId)}${query}`,
     { signal: options.signal },
   );
   return normalizeAliasDeletionJob(data);
 }
 
-export async function getLatestAliasDeletionJob(options = {}) {
-  const data = await apiRequest("/aliases/batch/jobs/latest", {
-    signal: options.signal,
-  });
-  return normalizeAliasDeletionJob(data);
+export function getLatestAliasDeletionJob(options = {}) {
+  return getAliasDeletionJob("latest", options);
 }

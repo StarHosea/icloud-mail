@@ -51,6 +51,25 @@ export function isAliasDeletionJobTerminal(job) {
   return job?.status === "completed" || job?.status === "interrupted";
 }
 
+// The server accepts one active job per administrator. Keep that submission
+// lock separate from the account's progress, selection and other actions.
+export function accountAliasDeletionState(state, accountId) {
+  const { job } = state;
+  if (!job) {
+    // A stored operation ID alone says nothing about which account owns it.
+    if (state.recovering && !state.error) return { ...state, uncertain: false };
+    return state;
+  }
+  if (!job.accountId || String(job.accountId) !== String(accountId) || !job.requested) {
+    return { job: null, blocked: false, batchDeleteBlocked: state.blocked };
+  }
+  if (isAliasDeletionJobActive(job) && job.processed === job.requested) {
+    // Other accounts in a mixed batch may still be running.
+    return { job: { ...job, status: "completed" }, blocked: false, batchDeleteBlocked: true };
+  }
+  return state;
+}
+
 export function createAliasDeletionOperationId(crypto = globalThis.crypto) {
   if (crypto?.randomUUID) return crypto.randomUUID();
   // getRandomValues also works when randomUUID is absent on HTTP deployments.

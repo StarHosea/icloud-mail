@@ -503,7 +503,6 @@ export function useAccountDetailWorkspace({
 
   watch(() => route.params.id, (id, previousId) => {
     if (id && id !== previousId) {
-      const wasNotFound = polling.isAccountNotFound.value;
       polling.invalidateDetailRequests();
       polling.resetNotFoundState();
       polling.loading.value = false;
@@ -527,19 +526,17 @@ export function useAccountDetailWorkspace({
       aliasSyncSummary.value = null;
       appleConnectionLoading.value = false;
       autoCreationDomain.resetGenerationState();
-      if (wasNotFound && auth.state.username) {
-        aliasesDomain.initDeletionController({ shouldStart: true });
-      }
+      aliasesDomain.initDeletionController();
       polling.loadDetail();
     }
   });
 
   watch(() => auth.state.username, () => {
-    aliasesDomain.initDeletionController({ shouldStart: Boolean(auth.state.username) });
+    aliasesDomain.initDeletionController();
   }, { flush: "sync" });
 
   onMounted(() => {
-    aliasesDomain.initDeletionController({ shouldStart: true });
+    aliasesDomain.initDeletionController();
     polling.startPolling();
   });
 

@@ -278,7 +278,8 @@
       v-if="!isCustomMailbox"
       class="account-alias-delete-button"
       type="danger"
-      :disabled="!selectedAliasIds.length || loading || mutationPending"
+      :disabled="!selectedAliasIds.length || loading || mutationPending || deletionState.batchDeleteBlocked"
+      :title="deletionState.batchDeleteBlocked ? tt('已有批量删除任务，请等待任务结束后再提交。', 'Wait for the current batch deletion to finish.') : undefined"
       :loading="batchDeleteConfirming || Boolean(deletionState?.submitting)"
       @click="emit('delete-selected')"
     >

@@ -365,6 +365,7 @@ export function normalizeAliasDeletionJob(raw) {
   const failed = safeNonNegIntOrNull(firstDefined(job, "failed", "Failed"));
   const rawDeferred = safeNonNegIntOrNull(firstDefined(job, "deferred", "Deferred"));
   return normalizeRecord(job, {
+    accountId: F.posIntOrNull(),
     jobId: F.str(""),
     status: F.str(""),
     requested: F.fn(safeNonNegIntOrNull),

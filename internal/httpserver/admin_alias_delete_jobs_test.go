@@ -186,11 +186,11 @@ func newTestAliasDeletionServer(st *fakeAliasDeletionJobStore, hme HMESyncServic
 
 func TestAliasDeletionJobCompletesWhenLocalAliasesPhysicallyDeleted(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		passAccountMap bool
+		name              string
+		preloadAccountIDs bool
 	}{
-		{name: "with_precached_account_map", passAccountMap: true},
-		{name: "fallback_preload_before_delete", passAccountMap: false},
+		{name: "with_recorded_account_ids", preloadAccountIDs: true},
+		{name: "fallback_preload_before_delete", preloadAccountIDs: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newFakeAliasDeletionJobStore()
@@ -238,12 +238,13 @@ func TestAliasDeletionJobCompletesWhenLocalAliasesPhysicallyDeleted(t *testing.T
 					{ID: 103, Address: "a3@icloud.com"},
 				},
 			}
-			var accountMap map[int64]int64
-			if tc.passAccountMap {
-				accountMap = map[int64]int64{101: 10, 102: 10, 103: 20}
+			if tc.preloadAccountIDs {
+				for i, item := range job.Items {
+					job.Items[i].AccountID = st.aliases[item.ID].AccountID
+				}
 			}
 
-			s.runAliasDeletionJob(context.Background(), job, adminSess, sessionHash, "127.0.0.1", accountMap)
+			s.runAliasDeletionJob(context.Background(), job, adminSess, sessionHash, "127.0.0.1")
 
 			saved := st.jobs[job.ID]
 			if saved.Status != domain.AliasDeletionJobCompleted {
@@ -256,6 +257,9 @@ func TestAliasDeletionJobCompletesWhenLocalAliasesPhysicallyDeleted(t *testing.T
 				t.Fatalf("must never call GetAlias after deletion begins, got %d calls", st.getAliasAfterDel)
 			}
 			for _, item := range saved.Items {
+				if item.AccountID != map[int64]int64{101: 10, 102: 10, 103: 20}[item.ID] {
+					t.Fatalf("missing persisted owner for %+v", item)
+				}
 				if !item.Done || !item.Deleted {
 					t.Fatalf("expected item %d done & deleted, got %+v", item.ID, item)
 				}
@@ -322,12 +326,12 @@ func TestAliasDeletionJobRevocationPreservesCompletedProgressAndStopsRemaining(t
 			RequestID: "req-revoke-1",
 			Status:    domain.AliasDeletionJobQueued,
 			Items: []domain.AliasDeletionJobItem{
-				{ID: 201, Address: "b1@icloud.com"},
-				{ID: 202, Address: "b2@icloud.com"},
-				{ID: 203, Address: "b3@icloud.com"},
+				{ID: 201, AccountID: 10, Address: "b1@icloud.com"},
+				{ID: 202, AccountID: 20, Address: "b2@icloud.com"},
+				{ID: 203, AccountID: 20, Address: "b3@icloud.com"},
 			},
 		}
-		s.runAliasDeletionJob(context.Background(), job, adminSess, sessionHash, "127.0.0.1", map[int64]int64{201: 10, 202: 20, 203: 20})
+		s.runAliasDeletionJob(context.Background(), job, adminSess, sessionHash, "127.0.0.1")
 
 		if len(attempted) != 1 || attempted[0] != 201 {
 			t.Fatalf("expected only alias 201 deleted before cancel, got %v", attempted)
@@ -383,11 +387,11 @@ func TestAliasDeletionJobRevocationPreservesCompletedProgressAndStopsRemaining(t
 			RequestID: "req-revoke-2",
 			Status:    domain.AliasDeletionJobQueued,
 			Items: []domain.AliasDeletionJobItem{
-				{ID: 301, Address: "c1@icloud.com"},
-				{ID: 302, Address: "c2@icloud.com"},
+				{ID: 301, AccountID: 10, Address: "c1@icloud.com"},
+				{ID: 302, AccountID: 10, Address: "c2@icloud.com"},
 			},
 		}
-		s.runAliasDeletionJob(context.Background(), job, adminSess, sessionHash, "127.0.0.1", map[int64]int64{301: 10, 302: 10})
+		s.runAliasDeletionJob(context.Background(), job, adminSess, sessionHash, "127.0.0.1")
 
 		if len(attempted) != 1 || attempted[0] != 301 {
 			t.Fatalf("expected only 301 deleted before session revocation stop, got %v", attempted)
@@ -422,9 +426,9 @@ func TestAliasDeletionJobRevocationPreservesCompletedProgressAndStopsRemaining(t
 			ID:      "op-delete-revoke-0003",
 			AdminID: 10,
 			Status:  domain.AliasDeletionJobQueued,
-			Items:   []domain.AliasDeletionJobItem{{ID: 401, Address: "d1@icloud.com"}},
+			Items:   []domain.AliasDeletionJobItem{{ID: 401, AccountID: 10, Address: "d1@icloud.com"}},
 		}
-		s.runAliasDeletionJob(context.Background(), job, adminSess, sessionHash, "127.0.0.1", map[int64]int64{401: 10})
+		s.runAliasDeletionJob(context.Background(), job, adminSess, sessionHash, "127.0.0.1")
 
 		if called != 0 {
 			t.Fatalf("expected zero deletion calls when auth invalid before start, got %d", called)
@@ -433,4 +437,56 @@ func TestAliasDeletionJobRevocationPreservesCompletedProgressAndStopsRemaining(t
 			t.Fatalf("expected interrupted status, got %s", saved.Status)
 		}
 	})
+}
+
+func TestAliasDeletionJobAccountSnapshot(t *testing.T) {
+	s := &Server{}
+	job := domain.AliasDeletionJob{
+		ID: "batch", AdminID: 1, Status: domain.AliasDeletionJobRunning,
+		Items: []domain.AliasDeletionJobItem{
+			{ID: 1, AccountID: 6, Done: true, Deleted: true},
+			{ID: 2, AccountID: 7, Done: true, Code: "APPLE_BATCH_DEFERRED"},
+			{ID: 3, AccountID: 6},
+			{ID: 4, AccountID: 7},
+			{ID: 5, Done: true, Deleted: true}, // legacy item
+		},
+	}
+	key := aliasDeletionJobKey{adminID: job.AdminID, id: job.ID}
+	s.aliasDeletionJobs.waits = map[aliasDeletionJobKey]map[int64]adminAPIAliasDeletionWaitDTO{
+		key: {6: {AccountID: 6, AliasID: 3}},
+	}
+
+	primary, member, other := int64(6), int64(7), int64(8)
+	main := s.adminAPIAliasDeletionJobSnapshot(job, &primary)
+	if main.AccountID != 6 || main.Requested != 2 || main.Processed != 1 || main.Deleted != 1 ||
+		main.Failed != 0 || main.Deferred != 0 || len(main.Results) != 1 || main.Results[0].ID != 1 ||
+		len(main.Waits) != 1 || main.Waits[0].AccountID != 6 {
+		t.Fatalf("unexpected primary progress: %+v", main)
+	}
+	sub := s.adminAPIAliasDeletionJobSnapshot(job, &member)
+	if sub.AccountID != 7 || sub.Requested != 2 || sub.Processed != 1 || sub.Deleted != 0 ||
+		sub.Failed != 1 || sub.Deferred != 1 || len(sub.Results) != 1 || sub.Results[0].ID != 2 || len(sub.Waits) != 0 {
+		t.Fatalf("unexpected member progress: %+v", sub)
+	}
+	absent := s.adminAPIAliasDeletionJobSnapshot(job, &other)
+	if absent.JobID != job.ID || absent.Status != job.Status || absent.AccountID != 0 ||
+		absent.Requested != 0 || len(absent.Results) != 0 || len(absent.Waits) != 0 {
+		t.Fatalf("unrelated account received progress: %+v", absent)
+	}
+	global := s.adminAPIAliasDeletionJobSnapshot(job, nil)
+	if global.AccountID != 0 || global.Requested != 5 || global.Processed != 3 || len(global.Results) != 3 || len(global.Waits) != 1 {
+		t.Fatalf("global progress changed: %+v", global)
+	}
+
+	job.Status = domain.AliasDeletionJobInterrupted
+	sub = s.adminAPIAliasDeletionJobSnapshot(job, &member)
+	if len(sub.Results) != 2 || sub.Results[1].ID != 4 || sub.Failed != 2 || sub.Processed != 1 || len(sub.Waits) != 0 {
+		t.Fatalf("interruption leaked another account's results: %+v", sub)
+	}
+	job.Status = domain.AliasDeletionJobQueued
+	job.Items = job.Items[2:3]
+	queued := adminAPIAliasDeletionJobFromRecord(job, nil)
+	if queued.AccountID != primary || queued.Requested != 1 || queued.Processed != 0 {
+		t.Fatalf("missing owner before first result: %+v", queued)
+	}
 }

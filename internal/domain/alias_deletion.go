@@ -27,6 +27,7 @@ type AliasDeletionJob struct {
 // stays false if a restart interrupts work before its outcome is recorded.
 type AliasDeletionJobItem struct {
 	ID            int64  `json:"id"`
+	AccountID     int64  `json:"account_id,omitempty"`
 	Address       string `json:"address"`
 	Done          bool   `json:"done"`
 	Deleted       bool   `json:"deleted"`
