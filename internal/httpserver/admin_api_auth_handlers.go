@@ -644,6 +644,9 @@ func (s *Server) adminAPIAccountDetailPage(
 			}
 		}
 		if status, warmupErr := s.familyService.AccountWarmupStatus(ctx, account.ID); warmupErr == nil {
+			if autoCreation != nil && autoCreation.HourlyLimit > 0 && (status.Exempt || status.Stage >= domain.WarmupStageSteady) {
+				status.HourlyLimit = autoCreation.HourlyLimit
+			}
 			warmupStatus = &status
 		}
 		if profile, profileErr := s.familyService.GetAccountProxyEgressProfile(ctx, account.ID); profileErr == nil {
@@ -768,6 +771,7 @@ func (s *Server) adminAPIAutoCreation(ctx context.Context, accountID int64, appl
 		return nil, err
 	}
 	result := adminAPIAutoCreationFromSchedule(schedule, appleStatus, pending)
+	s.applyEffectiveCreationPolicyToDTO(ctx, accountID, result)
 	result.RecentCreatedCount = recent
 	result.RecentCreatedSince = adminAPITime(recentSince)
 	result.TodayCreatedCount = today

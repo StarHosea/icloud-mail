@@ -10,8 +10,10 @@ func containsCJK(s string) bool {
 }
 
 var exactZhToEnErrors = map[string]string{
-	"验证码已通过，Apple 返回服务器问题，暂时无法完成登录。请稍后在当前验证会话过期前重试，无需重新获取验证码":                            "Your verification code was accepted. Apple reported a server problem. Try again later before this session expires. You do not need a new code.",
-	"Apple 拒绝了当前受信任设备 6 位验证码校验（错误码 -27589），通常是离线验证码与当前会话不匹配或已过期；请重新获取最新 6 位码或切换为短信验证码重试": "Apple rejected the trusted-device verification code (error -27589). The offline code may not match the current session or may have expired. Get a fresh six-digit code or try an SMS verification code.",
+	"Apple 拒绝修改隐藏邮箱转发目标（错误码 -26115）：该账号在 Apple 侧尚未初始化隐藏邮箱档案（常见于未初始化过隐藏邮箱或“通过 Apple 登录”的白板免费账号）；请将其加入家庭组共享存储或开通 iCloud+ 后创建首个隐藏邮箱，之后即可正常切换转发目标":                             "Apple rejected the forwarding change (-26115). Hide My Email has not been initialized. Check iCloud+ or shared family storage and create your first alias before trying again.",
+	"Apple Store 拒绝本次登录（MZFinance 5005）：该 Apple ID 尚未在苹果真机 App Store 完成首次登录与条款/账单检查，或触发了商店侧安全限制；协议层无法绕过此账号检查，请先在真机 App Store 登录并免费获取任意 App 完成检查后再重试，或更换已激活过 App Store 的账号": "Apple Store rejected this sign-in (MZFinance 5005). Sign in to the App Store on an Apple device, review the terms and billing details, then try again.",
+	"验证码已通过，Apple 返回服务器问题，暂时无法完成登录。请稍后在当前验证会话过期前重试，无需重新获取验证码":                                                                                                              "Your verification code was accepted. Apple reported a server problem. Try again later before this session expires. You do not need a new code.",
+	"Apple 拒绝了当前受信任设备 6 位验证码校验（错误码 -27589），通常是离线验证码与当前会话不匹配或已过期；请重新获取最新 6 位码或切换为短信验证码重试":                                                                                   "Apple rejected the trusted-device verification code (error -27589). The offline code may not match the current session or may have expired. Get a fresh six-digit code or try an SMS verification code.",
 	"邮件或邮箱已变更，请刷新列表":                     "The message or mailbox has changed. Refresh the list.",
 	"移动结果未确认，请先核对 iCloud 收件箱和废纸篓，避免重复操作": "Move unconfirmed. Check iCloud Inbox and Trash before trying again.",
 	"当前邮箱只读或不支持安全移动，请在 iCloud 中操作":       "This mailbox is read-only or does not support a safe move. Use iCloud directly.",

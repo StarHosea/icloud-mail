@@ -255,6 +255,10 @@ func (s *Service) MigrateSidecarAccount(ctx context.Context, accountID int64, no
 			if requireProxy && strings.TrimSpace(proxy.Endpoint) == "" {
 				return applenative.ErrSidecarProxyRequired
 			}
+			proxyURL, upstreamProxyURL, err := normalizeSidecarProxyChain(proxy)
+			if err != nil {
+				return err
+			}
 			mac, err := s.persistentDeviceMAC(ctx, accountID, bundle.Identity)
 			if err != nil {
 				return err
@@ -262,8 +266,8 @@ func (s *Service) MigrateSidecarAccount(ctx context.Context, accountID int64, no
 			hwProfile := applenative.ResolveDeviceHardwareProfile(bundle.Identity)
 			target = target.WithDeviceOptions(applenative.SidecarDeviceOptions{
 				OnProxyDialFailure: proxy.ReportDialFailure,
-				ProxyURL:           proxy.Endpoint,
-				UpstreamProxyURL:   proxy.Upstream,
+				ProxyURL:           proxyURL,
+				UpstreamProxyURL:   upstreamProxyURL,
 				UserAgent:          hwProfile.AKDUserAgent,
 				OSVersion:          hwProfile.OSVersion,
 				RequireProxy:       requireProxy,

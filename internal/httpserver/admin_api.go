@@ -476,6 +476,14 @@ type adminAPIAutoCreationDTO struct {
 	TodayCreatedSince  string   `json:"today_created_since"`
 	LastError          string   `json:"last_error"`
 	PendingKeyCount    int      `json:"pending_key_count"`
+	HourlyLimit        int      `json:"hourly_limit,omitempty"`
+	DailyLimit         int      `json:"daily_limit,omitempty"`
+	AccountHourlyLimit int      `json:"account_hourly_limit,omitempty"`
+	WebHourlyLimit     int      `json:"web_hourly_limit,omitempty"`
+	MinIntervalSeconds int      `json:"min_interval_seconds,omitempty"`
+	PolicyTier         string   `json:"policy_tier,omitempty"`
+	PolicyReason       string   `json:"policy_reason,omitempty"`
+	PolicyRecoverAt    *string  `json:"policy_recover_at,omitempty"`
 }
 
 type adminAPIAutoCreationRequest struct {
