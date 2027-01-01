@@ -172,6 +172,22 @@ func TestW2BAliasChannelSelection(t *testing.T) {
 		t.Fatal("explicit channel changed")
 	}
 	r.requestedChannel = "auto"
+	if !r.canTryWebCreationOnDirectoryFailure(apple.ErrInvalidResponse) {
+		t.Fatal("expected read-only directory invalid response fallback under auto + accountOnly")
+	}
+	if r.canTryWebCreationOnDirectoryFailure(markRemoteSideEffectPossible(apple.ErrInvalidResponse)) {
+		t.Fatal("unsafe directory fallback when remote side effect possible")
+	}
+	r.probe = true
+	if r.canTryWebCreationOnDirectoryFailure(apple.ErrInvalidResponse) {
+		t.Fatal("unsafe directory fallback during probe")
+	}
+	r.probe = false
+	r.requestedChannel = "apple_account"
+	if r.canTryWebCreationOnDirectoryFailure(apple.ErrInvalidResponse) {
+		t.Fatal("explicit channel changed on directory failure")
+	}
+	r.requestedChannel = "auto"
 	r.useWebCreation(aliasCreationContext{Session: apple.Session{DSID: "123"}})
 	if r.channel != "auto" || r.requestedChannel != "auto" || r.activeChannel != "icloud_web" || r.accountOnly || r.trustedDSID != "123" {
 		t.Fatal("incorrect Web checkpoint")

@@ -50,15 +50,34 @@ func decodeAccountDirectory(body []byte) (ListResult, error) {
 	if containsPaginationMarker(body) {
 		return ListResult{}, errors.New("unexpected account directory pagination")
 	}
-	forward, err := decodeJSONString(fields["forwardToEmailAddress"], "forwardToEmailAddress")
-	if err != nil {
-		return ListResult{}, err
+	var forward string
+	if raw, present := fields["forwardToEmailAddress"]; present {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			if trimmed[0] != '"' || json.Unmarshal(raw, &forward) != nil {
+				return ListResult{}, errors.New("forwardToEmailAddress must be a string")
+			}
+			if strings.TrimSpace(forward) == "" {
+				forward = ""
+			} else {
+				var normErr error
+				forward, normErr = normalizeHMEAddress(forward)
+				if normErr != nil {
+					return ListResult{}, errors.New("invalid account forwarding address")
+				}
+			}
+		}
 	}
-	forward, err = normalizeHMEAddress(forward)
-	if err != nil {
-		return ListResult{}, errors.New("invalid account forwarding address")
+	_, hasActiveList := fields["privateEmailList"]
+	_, hasInactiveList := fields["inactivePrivateEmailList"]
+	if !hasActiveList && !hasInactiveList {
+		return ListResult{}, errors.New("account directory missing private email lists")
 	}
-	list := ListResult{Aliases: []Alias{}, SelectedForwardTo: forward, ForwardToEmails: []string{forward}}
+	list := ListResult{Aliases: []Alias{}}
+	if forward != "" {
+		list.SelectedForwardTo = forward
+		list.ForwardToEmails = []string{forward}
+	}
 	seenIDs := make(map[string]struct{})
 	seenAddresses := make(map[string]struct{})
 	for _, group := range []struct {
@@ -67,7 +86,10 @@ func decodeAccountDirectory(body []byte) (ListResult, error) {
 	}{{"privateEmailList", true}, {"inactivePrivateEmailList", false}} {
 		raw, present := fields[group.name]
 		trimmed := bytes.TrimSpace(raw)
-		if !present || len(trimmed) == 0 || trimmed[0] != '[' {
+		if !present || len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		if trimmed[0] != '[' {
 			return ListResult{}, fmt.Errorf("%s must be an explicit array", group.name)
 		}
 		var entries []json.RawMessage

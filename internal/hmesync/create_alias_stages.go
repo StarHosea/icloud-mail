@@ -392,6 +392,13 @@ func (r *aliasCreationRun) canTryWebCreation(err error) bool {
 	return upstream.StatusCode == 412 && (upstream.AccountFailure == nil || upstream.AccountFailure.Evidence == "account_creation_rejected")
 }
 
+func (r *aliasCreationRun) canTryWebCreationOnDirectoryFailure(err error) bool {
+	if !r.accountOnly || r.requestedChannel != "auto" || r.probe || r.hasPendingConfirmation || r.hasIntent || !remoteCreationDefinitelyFailed(err) {
+		return false
+	}
+	return explicitWebFailure(err, apple.ErrInvalidResponse)
+}
+
 func (r *aliasCreationRun) useWebCreation(fallback aliasCreationContext) {
 	r.accountOnly = false
 	r.activeChannel = domain.AutoLoginChannelICloudWeb
@@ -733,7 +740,7 @@ func (r *aliasCreationRun) loadAndValidateSession(ctx context.Context) error {
 	}
 	r.listedAt = r.s.now()
 	settings, listedSession, err := r.listAliases(r.appleCtx, validated)
-	if r.canTryWebCreation(err) {
+	if r.canTryWebCreation(err) || r.canTryWebCreationOnDirectoryFailure(err) {
 		accountSessionInvalid := explicitWebFailure(err, apple.ErrInvalidSession)
 		if listedSession.Account != nil {
 			if accountSessionInvalid {
@@ -998,7 +1005,19 @@ func (r *aliasCreationRun) ensureInitialForwarding(ctx context.Context) error {
 		return forwardingErr
 	}
 	if r.accountOnly {
-		return forwardingErr
+		if r.requestedChannel != "auto" || r.probe || r.hasPendingConfirmation || r.hasIntent {
+			return forwardingErr
+		}
+		fallback, list, fallbackErr := r.s.prepareWebCreationFallback(r.appleCtx, r.account, "", false)
+		if fallbackErr != nil {
+			return forwardingErr
+		}
+		r.useWebCreation(fallback)
+		r.settings = list
+		forwardingErr = validateAutoCreateForwardingTarget(r.settings, r.forwardTarget)
+		if !errors.Is(forwardingErr, ErrForwardingTargetMissing) {
+			return forwardingErr
+		}
 	}
 	updater, canUpdate := r.s.client.(ForwardingTargetUpdater)
 	initTarget := ""
