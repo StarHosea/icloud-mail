@@ -1106,6 +1106,15 @@ func (s *Service) finishAutomaticLogin(ctx context.Context, attempt *automaticLo
 				}
 			} else if isTransientTransport || isServerError {
 				delay = max(automaticLoginTransientDelay(state.Failures), apple.RetryDelay(result))
+				if isServerError &&
+					(transportFailure.StatusCode == http.StatusServiceUnavailable ||
+						transportFailure.StatusCode == http.StatusBadGateway ||
+						transportFailure.StatusCode == http.StatusGatewayTimeout) &&
+					(state.Failures == 2 || state.Failures == 4) {
+					if s.failoverAccountProxyOnUpstream5xx(ctx, attempt.account, attempt.channel) {
+						delay = min(delay, 15*time.Second)
+					}
+				}
 			}
 		}
 		// Protect Apple accounts from unbounded 2FA/SMS loops if verification

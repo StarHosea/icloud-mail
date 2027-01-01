@@ -90,3 +90,61 @@ func TestStoredProxyStatesNeverInheritDefault(t *testing.T) {
 		t.Fatal("direct account inherited fallback")
 	}
 }
+
+func TestFailoverAccountProxyOnUpstream5xx(t *testing.T) {
+	netproxy.ResetAccountRouteOverrides()
+	defer netproxy.ResetAccountRouteOverrides()
+
+	var seen []struct {
+		accountID int64
+		revision  int64
+		target    string
+	}
+	netproxy.SetAccountDialFailoverHandler(func(_ context.Context, accountID, revision int64, _ string, target string) (netproxy.Config, bool) {
+		seen = append(seen, struct {
+			accountID int64
+			revision  int64
+			target    string
+		}{accountID: accountID, revision: revision, target: target})
+		return netproxy.AccountConfig("socks5://203.0.113.99:1080", "", accountID, revision+1), true
+	})
+	defer netproxy.SetAccountDialFailoverHandler(nil)
+
+	svc := &Service{
+		cipher: stubAccountProxyCipher{
+			values: map[string]string{
+				"enc-p9": "socks5://203.0.113.9:1080",
+			},
+		},
+	}
+
+	if svc.failoverAccountProxyOnUpstream5xx(context.Background(), domain.Account{ID: 17}, domain.AutoLoginChannelAppleAccount) {
+		t.Fatal("expected false when account has no proxy configured")
+	}
+
+	account := domain.Account{
+		ID: 17,
+		Proxy: &domain.AccountProxyConfig{
+			AccountID:          17,
+			Enabled:            true,
+			Revision:           3,
+			EndpointCiphertext: "enc-p9",
+		},
+	}
+	if !svc.failoverAccountProxyOnUpstream5xx(context.Background(), account, domain.AutoLoginChannelAppleAccount) {
+		t.Fatal("expected failover to return true for apple_account")
+	}
+	netproxy.ClearAccountRouteOverride(17)
+	if !svc.failoverAccountProxyOnUpstream5xx(context.Background(), account, domain.AutoLoginChannelICloudWeb) {
+		t.Fatal("expected failover to return true for icloud_web")
+	}
+	if len(seen) != 2 {
+		t.Fatalf("expected 2 failover calls, got %+v", seen)
+	}
+	if seen[0].accountID != 17 || seen[0].revision != 3 || seen[0].target != "account.apple.com:443" {
+		t.Fatalf("unexpected first failover call: %+v", seen[0])
+	}
+	if seen[1].accountID != 17 || seen[1].revision != 3 || seen[1].target != "idmsa.apple.com:443" {
+		t.Fatalf("unexpected second failover call: %+v", seen[1])
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"icloud-api/internal/apple"
 	"icloud-api/internal/domain"
@@ -57,6 +58,67 @@ func (s *Service) requiresDedicatedProxy(ctx context.Context) bool {
 	return false
 }
 
+func (s *Service) accountProxyConfigForAccount(account domain.Account) (netproxy.Config, bool, error) {
+	if account.Proxy == nil || !account.Proxy.Enabled || strings.TrimSpace(account.Proxy.EndpointCiphertext) == "" {
+		return netproxy.Config{}, false, nil
+	}
+	ownerID := account.Proxy.AccountID
+	if ownerID <= 0 {
+		ownerID = account.ID
+	}
+	boundCipher, hasBound := s.cipher.(accountBoundProxyCipher)
+	legacyCipher, hasLegacy := s.cipher.(accountProxyCipher)
+	if (!hasBound || ownerID <= 0) && !hasLegacy {
+		return netproxy.Config{}, false, errors.New("Apple proxy cipher is unavailable")
+	}
+	decryptField := func(field, ciphertext string) (string, error) {
+		if hasBound && ownerID > 0 {
+			return boundCipher.DecryptAccountProxyValue(ownerID, field, ciphertext)
+		}
+		return legacyCipher.Decrypt(ciphertext)
+	}
+	endpoint, err := decryptField("endpoint", account.Proxy.EndpointCiphertext)
+	if err != nil {
+		return netproxy.Config{}, false, fmt.Errorf("decrypt Apple proxy endpoint: %w", err)
+	}
+	if strings.TrimSpace(endpoint) == "" {
+		return netproxy.Config{}, false, nil
+	}
+	upstream := ""
+	if account.Proxy.UpstreamCiphertext != "" {
+		upstream, err = decryptField("upstream", account.Proxy.UpstreamCiphertext)
+		if err != nil {
+			return netproxy.Config{}, false, fmt.Errorf("decrypt Apple upstream proxy: %w", err)
+		}
+	}
+	config := netproxy.AccountConfig(endpoint, upstream, ownerID, account.Proxy.Revision)
+	if err := config.Validate(); err != nil {
+		return netproxy.Config{}, false, fmt.Errorf("invalid Apple proxy configuration")
+	}
+	return config, true, nil
+}
+
+func (s *Service) failoverAccountProxyOnUpstream5xx(ctx context.Context, account domain.Account, channel string) bool {
+	cfg, ok, err := s.accountProxyConfigForAccount(account)
+	if err != nil || !ok {
+		return false
+	}
+	target := "idmsa.apple.com:443"
+	switch channel {
+	case domain.AutoLoginChannelAppleAccount:
+		target = "account.apple.com:443"
+	case domain.AutoLoginChannelICloudWeb:
+		target = "idmsa.apple.com:443"
+	}
+	failoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	_, switched := cfg.Failover(failoverCtx, target)
+	if switched {
+		s.EvictAccountTransport(account.ID)
+	}
+	return switched
+}
+
 func (s *Service) accountProxyForAccount(ctx context.Context, account domain.Account) (context.Context, error) {
 	ctx, err := s.accountDevicePersona(ctx, account)
 	if err != nil {
@@ -82,38 +144,15 @@ func (s *Service) accountProxyForAccount(ctx context.Context, account domain.Acc
 	if requireDedicated && strings.TrimSpace(account.Proxy.EndpointCiphertext) == "" {
 		return nil, wrapError(CodeDedicatedProxyRequired, ErrDedicatedProxyRequired, nil)
 	}
-	ownerID := account.Proxy.AccountID
-	if ownerID <= 0 {
-		ownerID = account.ID
-	}
-	boundCipher, hasBound := s.cipher.(accountBoundProxyCipher)
-	legacyCipher, hasLegacy := s.cipher.(accountProxyCipher)
-	if (!hasBound || ownerID <= 0) && !hasLegacy {
-		return nil, errors.New("Apple proxy cipher is unavailable")
-	}
-	decryptField := func(field, ciphertext string) (string, error) {
-		if hasBound && ownerID > 0 {
-			return boundCipher.DecryptAccountProxyValue(ownerID, field, ciphertext)
-		}
-		return legacyCipher.Decrypt(ciphertext)
-	}
-	endpoint, err := decryptField("endpoint", account.Proxy.EndpointCiphertext)
+	config, ok, err := s.accountProxyConfigForAccount(account)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt Apple proxy endpoint: %w", err)
+		return nil, err
 	}
-	if requireDedicated && strings.TrimSpace(endpoint) == "" {
-		return nil, wrapError(CodeDedicatedProxyRequired, ErrDedicatedProxyRequired, nil)
-	}
-	upstream := ""
-	if account.Proxy.UpstreamCiphertext != "" {
-		upstream, err = decryptField("upstream", account.Proxy.UpstreamCiphertext)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt Apple upstream proxy: %w", err)
+	if !ok {
+		if requireDedicated {
+			return nil, wrapError(CodeDedicatedProxyRequired, ErrDedicatedProxyRequired, nil)
 		}
-	}
-	config := netproxy.AccountConfig(endpoint, upstream, ownerID, account.Proxy.Revision)
-	if err := config.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid Apple proxy configuration")
+		return ctx, nil
 	}
 	return apple.WithAccountProxy(ctx, account.ID, config), nil
 }
