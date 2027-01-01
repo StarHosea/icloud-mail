@@ -344,7 +344,11 @@ func isDeferrableNativeMailboxBootstrapErrorWithParent(parentCtx context.Context
 	if isDeferrableNativeMailboxBootstrapError(err) {
 		return true
 	}
-	if isFatalNativeMailboxBootstrapError(err) || stopDelegateActivation(err) {
+	if isFatalNativeMailboxBootstrapError(err) {
+		return false
+	}
+	switch applenative.DelegateUpstreamReason(err) {
+	case "server_blocking_signin", "setup_not_implemented":
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
