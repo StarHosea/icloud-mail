@@ -525,7 +525,7 @@ func isTerminalNonPartitionDelegateError(err error) bool {
 		}
 	}
 	switch DelegateUpstreamReason(err) {
-	case "device_account_limit", "not_icloud_account", "not_activated", "mail_not_activated", "account_locked", "terms_required", "unsupported_device", "invalid_mac_identity", "server_blocking_signin":
+	case "device_account_limit", "not_icloud_account", "not_activated", "mail_not_activated", "account_locked", "terms_required", "unsupported_device", "invalid_mac_identity", "server_blocking_signin", "setup_not_implemented":
 		return true
 	}
 	if DelegatePartitionMismatchHint(err) {
@@ -857,6 +857,10 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 			}
 			if de.UpstreamReason = DelegateUpstreamReason(de); de.UpstreamReason == "" && upMsg != "" {
 				de.UpstreamReason = classifyDelegateReason(upMsg)
+			}
+			// A plain 401 alone does not identify an unsupported setup endpoint.
+			if china && code == "DELEGATE_HTTP_401" && de.UpstreamReason == "" && strings.EqualFold(upMsg, "Not Implemented") {
+				de.UpstreamReason = "setup_not_implemented"
 			}
 			if de.UpstreamReason == "" && DelegatePartitionMismatchHint(de) {
 				de.UpstreamReason = "wrong_partition"

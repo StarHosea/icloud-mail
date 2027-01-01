@@ -753,3 +753,27 @@ func TestNativeRecoveryLoginDelegatesTermsBridgeFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestCNSetupNotImplementedStopsLoginWithoutTerms(t *testing.T) {
+	svc, repo, _ := newTestDeviceService(t, nil)
+	svc.repo = &finishTestRepo{fakeDeviceRepo: repo, sessions: map[int64]domain.NativeSession{}}
+	account := domain.Account{ID: 17, Email: "user@example.com", AppleLoginID: "user@example.com"}
+	repo.accounts[account.ID] = account
+	bridge := &nativeFinishTestBridge{}
+	svc.forwarding = bridge
+	calls := 0
+	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host != "setup.icloud.com.cn" || r.URL.Path != "/setup/iosbuddy/loginDelegates" {
+			t.Fatalf("unexpected setup request: %s", r.URL)
+		}
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("Not Implemented\n")), Request: r}, nil
+	})
+	ch := newFinishTestChallenge(t, svc, account, "cn", tr)
+	res, err := svc.finishNativeLogin(t.Context(), ch)
+	pre, _, mail := bridge.snapshotCounts()
+	if res.Status == "authenticated" || applenative.DelegateDiagnosticCode(err) != "DELEGATE_HTTP_401" ||
+		applenative.DelegateUpstreamReason(err) != "setup_not_implemented" || calls != 1 || pre != 0 || mail != 0 {
+		t.Fatalf("status=%q err=%v delegate=%d web=%d mail=%d", res.Status, err, calls, pre, mail)
+	}
+}

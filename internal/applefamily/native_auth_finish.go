@@ -92,7 +92,7 @@ func shouldRetryNativeDelegateTermsViaWeb(err error) bool {
 		}
 	}
 	switch applenative.DelegateUpstreamReason(err) {
-	case "not_icloud_account", "not_activated", "mail_not_activated", "account_locked", "server_blocking_signin", "wrong_partition", "device_account_limit", "unsupported_device":
+	case "not_icloud_account", "not_activated", "mail_not_activated", "account_locked", "server_blocking_signin", "setup_not_implemented", "wrong_partition", "device_account_limit", "unsupported_device":
 		return false
 	}
 	_, nacReason, _ := applenative.DelegateNACDiagnostics(err)

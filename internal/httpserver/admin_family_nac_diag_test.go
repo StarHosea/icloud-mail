@@ -215,6 +215,18 @@ func TestNativeDelegateRejectionActivationPartitionAndUpstreamFocus(t *testing.T
 			wantAppleMsg:   "Apple ID is locked",
 		},
 		{
+			name: "cn_setup_not_implemented",
+			err: &applenative.DelegateError{
+				Code:            "DELEGATE_HTTP_401",
+				UpstreamReason:  "setup_not_implemented",
+				UpstreamMessage: "Not Implemented",
+				AttemptedOrigin: "setup.icloud.com.cn",
+			},
+			wantSubstrings: []string{"HTTP 401（Not Implemented）", "已停止自动重试", "setup.icloud.com.cn（中国大陆/云上贵州）"},
+			wantOrigin:     "setup.icloud.com.cn",
+			wantAppleMsg:   "Not Implemented",
+		},
+		{
 			name: "server_blocking_signin",
 			err: &applenative.DelegateError{
 				Code:            "DELEGATE_MOBILEME_STATUS_1",

@@ -135,6 +135,8 @@ func nativeDelegateRejectionMessage(err error) (string, gin.H) {
 		}
 	case upstreamReason == "account_locked" || strings.HasSuffix(code, "_ACCOUNT_LOCKED") || strings.HasSuffix(code, "_ACCOUNT_DISABLED"):
 		msg = "Apple 提示该账号已被锁定或停用（诊断码：" + code + "）；请先前往 iforgot.apple.com 解锁恢复后再重试"
+	case upstreamReason == "setup_not_implemented":
+		msg = "Apple 中国大陆接口返回 HTTP 401（Not Implemented），未签发 iCloud 原生令牌（诊断码：" + code + "）" + originHint + "。已停止自动重试。可先在 icloud.com.cn 核实账号能否登录"
 	case upstreamReason == "server_blocking_signin":
 		msg = "Apple 返回服务器问题，暂时无法完成登录（诊断码：" + code + "）" + originHint + "。请稍后重试"
 	case upstreamReason == "terms_required" || strings.Contains(code, "TERMS"):
