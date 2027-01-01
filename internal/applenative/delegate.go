@@ -361,7 +361,7 @@ func classifyDelegateErrorID(id string) string {
 		return "account_locked"
 	case "TERMS_REQUIRED", "TERMS_UPDATE_NEEDED", "MOBILEME_TERMS_OF_SERVICE_UPDATE":
 		return "terms_required"
-	case "INVALID_MAC_IDENTITY", "3005":
+	case "INVALID_MAC_IDENTITY", "ICLOUD_INVALID_DEVICE_TOKEN", "3005":
 		return "invalid_mac_identity"
 	case "WRONG_PARTITION", "WRONG_REGION":
 		return "wrong_partition"
@@ -406,7 +406,7 @@ func IsNACRefreshFailedDelegateError(err error) bool {
 
 func IsInvalidMacIdentityDelegateError(err error) bool {
 	code := DelegateDiagnosticCode(err)
-	for _, suffix := range []string{"_3005", "_INVALID_MAC_IDENTITY"} {
+	for _, suffix := range []string{"_3005", "_INVALID_MAC_IDENTITY", "_ICLOUD_INVALID_DEVICE_TOKEN"} {
 		if strings.HasSuffix(code, suffix) {
 			return true
 		}

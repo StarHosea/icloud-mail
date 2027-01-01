@@ -310,10 +310,11 @@ func (s *Service) loginNativeDelegates(ctx context.Context, account domain.Accou
 			}
 		}
 		if prefErr != nil {
-			if applenative.DelegateUpstreamReason(prefErr) == "terms_required" {
-				slog.WarnContext(ctx, "apple_native_iosbuddy_server_problem_disambiguated_to_terms",
+			if applenative.DelegateUpstreamReason(prefErr) == "terms_required" || applenative.IsInvalidMacIdentityDelegateError(prefErr) {
+				slog.WarnContext(ctx, "apple_native_iosbuddy_server_problem_disambiguated",
 					"account_id", account.ID,
 					"prefpane_code", applenative.DelegateDiagnosticCode(prefErr),
+					"prefpane_reason", applenative.DelegateUpstreamReason(prefErr),
 					"attempted_origin", attemptedOrigin)
 				err = prefErr
 			} else {
@@ -357,6 +358,9 @@ func (s *Service) loginNativeDelegates(ctx context.Context, account domain.Accou
 		slog.WarnContext(ctx, "apple_native_dual_terms_activation_fallback",
 			"account_id", account.ID, "stage", "delegate_rejected",
 			"terms_accepted", activation.TermsAccepted, "error_category", post2FAFailureSummary(actErr))
+	}
+	if activation.TermsAccepted && applenative.DelegateUpstreamReason(err) == "terms_required" && applenative.IsInvalidMacIdentityDelegateError(actErr) {
+		return delegate, actErr
 	}
 	return delegate, applenative.PreferDelegateError(err, actErr)
 }
@@ -1629,7 +1633,12 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 		out.HasTokens = true
 		return out, nil
 	}
-	finalErr := applenative.PreferDelegateError(bestErr, v1Err)
+	var finalErr error
+	if bestErr != nil && applenative.DelegateUpstreamReason(v1Err) == "server_blocking_signin" {
+		finalErr = bestErr
+	} else {
+		finalErr = applenative.PreferDelegateError(bestErr, v1Err)
+	}
 	if finalErr == nil && termsErr != nil {
 		return out, termsErr
 	}

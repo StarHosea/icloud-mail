@@ -523,6 +523,39 @@ func TestDelegatePrefpaneMobileMeTermsUpdateClassification(t *testing.T) {
 	}
 }
 
+func TestDelegateInvalidDeviceTokenClassification(t *testing.T) {
+	body := `<plist version="1.0"><dict><key>ErrorID</key><string>ICLOUD_INVALID_DEVICE_TOKEN</string></dict></plist>`
+	tr := nacDelegateTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    r,
+		}, nil
+	})
+	_, err := LoginDelegatesPrefpane(context.Background(), DelegateV2Input{
+		Transport:       tr,
+		Email:           "u@example.com",
+		AltDSID:         "1",
+		PET:             "pet",
+		Region:          "global",
+		PreferredOrigin: "https://setup.icloud.com",
+		NACReason:       "nac_not_requested",
+	})
+	if err == nil {
+		t.Fatal("expected error from 400 ICLOUD_INVALID_DEVICE_TOKEN")
+	}
+	if got := DelegateDiagnosticCode(err); got != "DELEGATE_HTTP_400_ICLOUD_INVALID_DEVICE_TOKEN" {
+		t.Fatalf("DelegateDiagnosticCode=%q want DELEGATE_HTTP_400_ICLOUD_INVALID_DEVICE_TOKEN", got)
+	}
+	if got := DelegateUpstreamReason(err); got != "invalid_mac_identity" {
+		t.Fatalf("DelegateUpstreamReason=%q want invalid_mac_identity", got)
+	}
+	if !IsInvalidMacIdentityDelegateError(err) {
+		t.Fatalf("IsInvalidMacIdentityDelegateError=false want true")
+	}
+}
+
 func TestDelegateMobileMeStatus1CrossPartitionAndUpstreamExtraction(t *testing.T) {
 	okPlist := `<plist version="1.0"><dict><key>dsid</key><string>12345</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>tok-cn-ok</string></dict></dict></dict></dict></dict></plist>`
 	bareStatus1Plist := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer></dict></dict></dict></plist>`

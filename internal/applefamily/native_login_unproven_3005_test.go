@@ -890,4 +890,105 @@ func TestCNSetupNotImplementedFallsBackWithoutWebTerms(t *testing.T) {
 			t.Fatalf("AuthoritativeRegion=%q want cn (urls=%+v)", got, sec.ServiceDataURLs)
 		}
 	})
+
+	t.Run("post_terms_invalid_device_token_not_masked_by_iosbuddy_server_problem", func(t *testing.T) {
+		sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"available":false,"reason":"nac_hardware_enc_unavailable"}`)
+		}))
+		defer sidecar.Close()
+		svc, repo, _ := newTestDeviceService(t, applenative.NewDeviceSidecarClient(sidecar.URL, "", nil, time.Second))
+		svc.repo = &finishTestRepo{fakeDeviceRepo: repo, sessions: map[int64]domain.NativeSession{}}
+		account := domain.Account{ID: 20, Email: "user20@example.com", AppleLoginID: "user20@example.com"}
+		repo.accounts[account.ID] = account
+		bridge := &nativeFinishTestBridge{pre2FAErr: errors.New("web_terms_skipped")}
+		svc.forwarding = bridge
+		var termsAccepted bool
+		serverProblemPlist := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer><key>status-message</key><string>发生服务器问题，无法使用 Apple ID 登录。请稍后尝试登录。</string></dict></dict></dict></plist>`
+		prefTermsPlist := `<plist version="1.0"><dict><key>ErrorID</key><string>MOBILEME_TERMS_OF_SERVICE_UPDATE</string><key>description</key><string>This account needs to accept the ToS</string></dict></plist>`
+		prefInvalidDevPlist := `<plist version="1.0"><dict><key>ErrorID</key><string>ICLOUD_INVALID_DEVICE_TOKEN</string></dict></plist>`
+		termsHTML := `<html><body><form>
+<input type="hidden" name="appleid_field" value="user20@example.com">
+<input type="hidden" name="setuptoken_field" value="setup-tok-20">
+<input type="hidden" name="tosversion_field" value="1">
+<input type="hidden" name="amstosversion_field" value="2">
+</form></body></html>`
+		tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch {
+			case r.URL.Host == "setup.icloud.com.cn" && (r.URL.Path == "/setup/iosbuddy/loginDelegates" || r.URL.Path == "/setup/update_account_ui"):
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("Not Implemented\n")), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/iosbuddy/loginDelegates":
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(serverProblemPlist)), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/prefpane/loginDelegates":
+				if !termsAccepted {
+					return &http.Response{StatusCode: http.StatusConflict, Header: http.Header{"X-Apple-Reason-Code": []string{"4001"}}, Body: io.NopCloser(strings.NewReader(prefTermsPlist)), Request: r}, nil
+				}
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(prefInvalidDevPlist)), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/signin/v2/login":
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"X-Apple-Reason-Code": []string{"3005"}}, Body: io.NopCloser(strings.NewReader("bad request")), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/update_account_ui":
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader(termsHTML)), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && strings.HasPrefix(r.URL.Path, "/setup/web/basic_auth_update_account/"):
+				termsAccepted = true
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"success":true}`)), Request: r}, nil
+			default:
+				t.Fatalf("unexpected setup request: %s", r.URL)
+				return nil, nil
+			}
+		})
+		ch := newFinishTestChallenge(t, svc, account, "cn", tr)
+		_, err := svc.finishNativeLogin(t.Context(), ch)
+		pre, _, _ := bridge.snapshotCounts()
+		hasNAC, nacReason, _ := applenative.DelegateNACDiagnostics(err)
+		if !termsAccepted ||
+			applenative.DelegateUpstreamReason(err) == "server_blocking_signin" ||
+			!applenative.IsInvalidMacIdentityDelegateError(err) ||
+			hasNAC == nil || *hasNAC ||
+			nacReason != "nac_hardware_enc_unavailable" ||
+			pre < 1 {
+			t.Fatalf("termsAccepted=%v err=%v code=%q reason=%q hasNAC=%v nacReason=%q pre=%d",
+				termsAccepted, err, applenative.DelegateDiagnosticCode(err), applenative.DelegateUpstreamReason(err), hasNAC, nacReason, pre)
+		}
+	})
+
+	t.Run("prefpane_invalid_device_token_disambiguates_iosbuddy_server_problem", func(t *testing.T) {
+		sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"available":false,"reason":"nac_hardware_enc_unavailable"}`)
+		}))
+		defer sidecar.Close()
+		svc, repo, _ := newTestDeviceService(t, applenative.NewDeviceSidecarClient(sidecar.URL, "", nil, time.Second))
+		svc.repo = &finishTestRepo{fakeDeviceRepo: repo, sessions: map[int64]domain.NativeSession{}}
+		account := domain.Account{ID: 21, Email: "user21@example.com", AppleLoginID: "user21@example.com"}
+		repo.accounts[account.ID] = account
+		bridge := &nativeFinishTestBridge{pre2FAErr: errors.New("web_terms_skipped")}
+		svc.forwarding = bridge
+		serverProblemPlist := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer><key>status-message</key><string>发生服务器问题，无法使用 Apple ID 登录。请稍后尝试登录。</string></dict></dict></dict></plist>`
+		prefInvalidDevPlist := `<plist version="1.0"><dict><key>ErrorID</key><string>ICLOUD_INVALID_DEVICE_TOKEN</string></dict></plist>`
+		tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch {
+			case r.URL.Host == "setup.icloud.com.cn" && (r.URL.Path == "/setup/iosbuddy/loginDelegates" || r.URL.Path == "/setup/update_account_ui"):
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("Not Implemented\n")), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/iosbuddy/loginDelegates":
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(serverProblemPlist)), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/prefpane/loginDelegates":
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(prefInvalidDevPlist)), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/signin/v2/login":
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"X-Apple-Reason-Code": []string{"3005"}}, Body: io.NopCloser(strings.NewReader("bad request")), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/update_account_ui":
+				return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("skip terms")), Request: r}, nil
+			default:
+				t.Fatalf("unexpected setup request: %s", r.URL)
+				return nil, nil
+			}
+		})
+		ch := newFinishTestChallenge(t, svc, account, "cn", tr)
+		_, err := svc.finishNativeLogin(t.Context(), ch)
+		hasNAC, nacReason, _ := applenative.DelegateNACDiagnostics(err)
+		if applenative.DelegateUpstreamReason(err) == "server_blocking_signin" ||
+			!applenative.IsInvalidMacIdentityDelegateError(err) ||
+			hasNAC == nil || *hasNAC ||
+			nacReason != "nac_hardware_enc_unavailable" {
+			t.Fatalf("err=%v code=%q reason=%q hasNAC=%v nacReason=%q",
+				err, applenative.DelegateDiagnosticCode(err), applenative.DelegateUpstreamReason(err), hasNAC, nacReason)
+		}
+	})
 }
