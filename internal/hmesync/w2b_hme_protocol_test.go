@@ -601,6 +601,7 @@ func (b *zeroAlias26115NativeBackend) ReconcileFirstAliasForwarding(ctx context.
 
 type zeroAlias26115WebClient struct {
 	*fakeForwardingWebClient
+	accountClient
 	createAliasFn        func(context.Context, apple.Session, string, string) (apple.Alias, apple.Session, error)
 	listAccountAliasesFn func(context.Context, apple.AccountSession) (apple.ListResult, apple.AccountSession, error)
 	createAccountAliasFn func(context.Context, apple.AccountSession, string, string) (apple.Alias, apple.AccountSession, error)
