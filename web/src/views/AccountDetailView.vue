@@ -43,7 +43,7 @@
         :account="account" :account-locked="isAccountLocked"
         :account-enabled="account.enabled !== false && account.enabled !== 0"
         :account-role="account.accountRole || ''"
-        :csrf-token="auth.state.csrfToken" :connecting="hmeAutoConnecting" :connecting-all="connectAllLoading"
+        :csrf-token="auth.state.csrfToken" :connecting="hmeAutoConnecting || keepaliveScheduleMod.webConnectionPending(hmeConnection)" :connecting-all="connectAllLoading"
         @repair-action="handleReadinessRepair" @connect-all="connectAllAppleServices"
         @open-codes="navigatePortal('/devices', 'trusted-devices', { account: String(account.id) })"
       />
@@ -504,7 +504,7 @@ function handleReadinessRepair(step) {
   if (step.actionKey === "login_icloud_web" || step.capability === "icloud_web" || step.capability === "account_web") {
     detailSection.value = "mail";
     if (hmeConnection.value?.autoConnectCapable || hmeConnection.value?.localDeviceReady) {
-      void triggerAutoHMEConnect(step.capability === "icloud_web" ? "webmail" : "connect");
+      void triggerAutoHMEConnect(step.capability === "icloud_web" && account.value.receiveMode === "webmail" ? "webmail" : "connect");
     } else {
       openAppleLogin();
     }
@@ -573,6 +573,26 @@ async function fillAppleLocalDeviceCode() {
 let connectAllRun = 0;
 let connectAllController = null;
 const connectAllReport = ref(null);
+
+// The connect endpoint may return before the worker publishes either session.
+// Reconcile the report with the same per-channel polling used by the banner.
+watch([hmeConnection, connectAllReport], ([info, report]) => {
+  if (!report || !info || String(report.accountId) !== String(info.accountId) ||
+      keepaliveScheduleMod.webConnectionPending(info)) return;
+  const step = report.steps.find((item) => item.key === "hme" && item.status === "in_progress");
+  if (!step) return;
+  const ready = info.state === "ready" && !info.requiredAction && !sessionWarning.value;
+  step.status = ready ? "ok" : "error";
+  step.detail = ready ? tt("目录通道已就绪", "Directory channel ready") :
+    info.requiredAction?.message || sessionWarning.value?.label || tt("请检查网页通道状态", "Check web channel status");
+  if (!ready) {
+    report.tone = "warning";
+    report.title = tt("一键连通存在异常项", "Connect All Finished with Warnings");
+  } else if (report.tone === "info" && report.steps.every((item) => ["ok", "skipped"].includes(item.status))) {
+    report.tone = "success";
+    report.title = tt("一键连通完成", "Connect All Completed");
+  }
+});
 
 function abortConnectAll(reason = "cancelled") {
   connectAllRun++;
@@ -782,15 +802,19 @@ async function connectAllAppleServices(readinessSnapshot = null) {
         ? "webmail"
         : "connect";
     const snapshotHme = snapshot?.hmeConnection || hmeConnection.value;
+    const needsWebRepair = (info) => Boolean(keepaliveScheduleMod.webSessionWarning(
+      account.value, info, appleSession.value, appleAccountSession.value,
+    ));
     const hmeAlreadyReady = webIntent === "webmail"
       ? webStatus === "ready" && Boolean(snapshotHme?.operations?.webmail)
       : snapshotHme?.state === "ready" &&
+        !needsWebRepair(snapshotHme) && !keepaliveScheduleMod.webConnectionPending(snapshotHme) &&
         !snapshotHme?.requiredAction &&
         Boolean(snapshotHme?.operations?.sync && snapshotHme?.operations?.create);
     if (hmeAlreadyReady) {
       readyNotes.push(tt("隐私邮箱目录通道已就绪", "Hide My Email & web session ready"));
       recordStep("hme", tt("隐私邮箱连接", "Hide My Email"), "ok", tt("目录通道已就绪", "Directory channel ready"));
-    } else if (snapshotHme?.state === "connecting") {
+    } else if (keepaliveScheduleMod.webConnectionPending(snapshotHme)) {
       if (snapshot?.hmeConnection) hmeConnection.value = snapshot.hmeConnection;
       inProgressNotes.push(tt("本机设备自动连接进行中", "Auto-connect via local device in progress"));
       recordStep("hme", tt("隐私邮箱连接", "Hide My Email"), "in_progress", tt("本机设备自动连接进行中", "Auto-connect in progress"));
@@ -801,10 +825,10 @@ async function connectAllAppleServices(readinessSnapshot = null) {
         hmeConnection.value = info;
         const reqCode = String(info?.requiredAction?.code || "");
         const reqMsg = String(info?.requiredAction?.message || "").trim();
-        if (info?.state === "connecting") {
+        if (keepaliveScheduleMod.webConnectionPending(info)) {
           inProgressNotes.push(tt("已发起本机设备自动连接", "Initiated auto-connect via local device"));
           recordStep("hme", tt("隐私邮箱连接", "Hide My Email"), "in_progress", tt("已发起本机设备自动连接", "Auto-connect initiated"));
-        } else if (info?.state === "ready" || (webIntent === "webmail" && info?.operations?.webmail)) {
+        } else if (webIntent === "webmail" ? info?.operations?.webmail : info?.state === "ready" && !needsWebRepair(info)) {
           readyNotes.push(tt("隐私邮箱目录通道已就绪", "Hide My Email & web session ready"));
           recordStep("hme", tt("隐私邮箱连接", "Hide My Email"), "ok", tt("目录通道已就绪", "Directory channel ready"));
         } else if (reqCode === "hme_unavailable" && (usesNativeMail || usesDeviceOnlyMode || nativeGsaReady)) {
@@ -837,7 +861,7 @@ async function connectAllAppleServices(readinessSnapshot = null) {
     // 5. Store / iCloud+ session probe & recovery (never swallow backend errors)
     const storeStatus = caps.store?.status || "";
     const icloudPlusCap = caps.icloud_plus || null;
-    const hmeConnectingNow = hmeConnection.value?.state === "connecting" || snapshotHme?.state === "connecting";
+    const hmeConnectingNow = keepaliveScheduleMod.webConnectionPending(hmeConnection.value) || keepaliveScheduleMod.webConnectionPending(snapshotHme);
     if (["expired", "failed", "action_required", "revoked"].includes(storeStatus)) {
       if (hmeConnectingNow) {
         const deferText = tt("等待隐私邮箱登录完成后再按需连接商店会话", "Store sign-in deferred until HME login settles");

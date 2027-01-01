@@ -20,6 +20,8 @@ type hmeConnectionSnapshot struct {
 	actions    map[string]*domain.HMEConnectionAction
 	providers  map[string]bool
 	configured bool
+	// Preserve rejection even when the scheduler overlays connecting/retry_wait.
+	expiredAccount, expiredWeb bool
 }
 
 // GetHMEConnection reads local sessions, device status and durable scheduling
@@ -109,6 +111,8 @@ func (s *Service) readHMEConnection(ctx context.Context, accountID int64) (hmeCo
 		webReady, webmail = false, false
 		x.info.Channels.ICloudWeb.Status = StatusExpired
 	}
+	x.expiredAccount = x.info.Channels.AppleAccount.Status == StatusExpired
+	x.expiredWeb = x.info.Channels.ICloudWeb.Status == StatusExpired
 	x.info.Operations = domain.HMEConnectionOperations{Sync: webReady || accountReady && s.supportsAccountHMEOperation(domain.HMEIntentSync),
 		Create: webReady || accountReady && s.supportsAccountHMEOperation(domain.HMEIntentCreate),
 		Manage: webReady, Webmail: webmail && webmailReceiveMode(account.ReceiveMode)}

@@ -419,6 +419,56 @@ func TestAutoChannelExpiryAndNativeFallbackSelfHealing(t *testing.T) {
 		}
 	}
 
+	t.Run("native_ready_repairs_expired_web_but_skips_never_configured_account", func(t *testing.T) {
+		repo := makeBaseRepo()
+		repo.hasWebSess = true
+		repo.webSession = domain.AppleWebSession{
+			AccountID: 77, AppleID: email, Region: string(apple.RegionGlobal),
+			Ciphertext:      encodePlainWebSession(t, apple.Session{AppleID: email, DSID: "dsid-77", Region: apple.RegionGlobal}),
+			LastValidatedAt: &prevAuth, RefreshState: "expired",
+		}
+		svc := newAutoExpiryTestService(t, repo, &autoChannelExpiryClient{}, now)
+		svc.nativeHME = &autoChannelExpiryNativeBackend{available: true}
+		svc.trustedDeviceCodeContext = func(ctx context.Context) context.Context { return ctx }
+		initial, err := svc.GetHMEConnection(context.Background(), 77)
+		if err != nil || initial.State != "ready" || initial.Channels.ICloudWeb.Status != StatusExpired {
+			t.Fatalf("unexpected initial state: %+v %v", initial, err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_, err = svc.RequestHMEConnection(ctx, 1, 77, domain.HMEIntentConnect)
+		if !errors.Is(err, context.DeadlineExceeded) || len(repo.demands) != 1 || repo.demands[0].Expected.Channel != domain.AutoLoginChannelICloudWeb {
+			t.Fatalf("must wait for the rejected web channel only: demands=%+v err=%v", repo.demands, err)
+		}
+	})
+
+	t.Run("targeted_creation_waits_for_web_checkpoint_despite_native_ready", func(t *testing.T) {
+		repo := makeBaseRepo()
+		svc := newAutoExpiryTestService(t, repo, &autoChannelExpiryClient{}, now)
+		svc.nativeHME = &autoChannelExpiryNativeBackend{available: true}
+		svc.trustedDeviceCodeContext = func(ctx context.Context) context.Context { return ctx }
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		svc.initAutomaticLoginEvents()
+		done := make(chan error, 1)
+		go func() { done <- svc.RecoverAliasCreationChannel(ctx, 77, domain.AutoLoginChannelICloudWeb) }()
+		select {
+		case err := <-done:
+			t.Fatalf("returned before login: %v", err)
+		case <-svc.autoLoginWake:
+		case <-ctx.Done():
+			t.Fatal("login was not queued")
+		}
+		_, _ = repo.UpsertAppleWebSession(ctx, domain.AppleWebSession{
+			AccountID: 77, AppleID: email, Region: string(apple.RegionGlobal), Authenticated: true,
+			Ciphertext:      encodePlainWebSession(t, apple.Session{AppleID: email, DSID: "dsid-77", Region: apple.RegionGlobal}),
+			LastValidatedAt: &now,
+		})
+		if err := <-done; err != nil || len(repo.demands) != 1 || repo.demands[0].Expected.Channel != domain.AutoLoginChannelICloudWeb {
+			t.Fatalf("failed to join web login: demands=%+v err=%v", repo.demands, err)
+		}
+	})
+
 	t.Run("mid_create_account_401_in_auto_demands_autologin_and_probe_does_not", func(t *testing.T) {
 		repo := makeBaseRepo()
 		managed := apple.AccountSession{

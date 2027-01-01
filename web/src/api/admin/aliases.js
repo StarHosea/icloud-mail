@@ -170,7 +170,8 @@ export async function createAliasNow(
   }
   const data = await apiRequest(
     `/accounts/${encodeURIComponent(accountId)}/aliases/create-now`,
-    { method: "POST", body, csrfToken },
+    // Allow the server's 150s reconnect + reservation deadline to finish.
+    { method: "POST", body, csrfToken, timeoutMs: 155_000 },
   );
   return normalizeAlias(data?.alias || data || {});
 }

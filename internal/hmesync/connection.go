@@ -54,6 +54,19 @@ func (s *Service) RequestHMEConnection(ctx context.Context, adminID, accountID i
 	return s.requestHMEConnection(netproxy.WithManualEgress(ctx), adminID, accountID, intent, "", hmeExplicitReconnect)
 }
 
+// RecoverAliasCreationChannel joins the existing login worker after a definite
+// pre-reservation session failure. Native readiness cannot satisfy a web retry.
+func (s *Service) RecoverAliasCreationChannel(ctx context.Context, id int64, channel string) error {
+	if channel != domain.AutoLoginChannelAppleAccount && channel != domain.AutoLoginChannelICloudWeb {
+		return ErrHMEConnectionIntentInvalid
+	}
+	info, err := s.requestHMEConnection(netproxy.WithManualEgress(ctx), 0, id, domain.HMEIntentCreate, channel, hmeExplicitReconnect)
+	if err == nil && !s.hmeConnectionSatisfies(info, domain.HMEIntentCreate, channel) {
+		err = ErrHMEConnectionRetryWait
+	}
+	return hmeOperationConnectionError(info, err)
+}
+
 const (
 	explicitReconnectWaitTimeout  = 24 * time.Second
 	explicitReconnectPollInterval = 350 * time.Millisecond
@@ -153,6 +166,7 @@ func (s *Service) requestHMEConnection(ctx context.Context, adminID, accountID i
 	var result domain.HMEConnectionInfo
 	queued := false
 	var queuedChannels []string
+	var queuedSnapshot hmeConnectionSnapshot
 	highPriorityManual := mode == hmeExplicitReconnect || (mode == hmeOperationDemand && netproxy.ManualEgress(ctx))
 	err := s.WithAutoLoginSettingsLock(ctx, accountID, func() error {
 		x, err := s.readHMEConnection(ctx, accountID)
@@ -169,13 +183,9 @@ func (s *Service) requestHMEConnection(ctx context.Context, adminID, accountID i
 				return wrapError(CodeAccountChanged, ErrAccountChanged, nil)
 			}
 		}
-		explicitConnectWebSupplement := mode == hmeExplicitReconnect &&
-			intent == domain.HMEIntentConnect &&
-			requiredChannel == "" &&
-			(result.Channels.AppleNative.Status != StatusAuthenticated || domain.NormalizeReceiveMode(x.account.ReceiveMode) == domain.ReceiveModeWebmail) &&
-			(result.Channels.AppleAccount.Status != StatusAuthenticated || result.Channels.ICloudWeb.Status != StatusAuthenticated)
+		explicitConnect := mode == hmeExplicitReconnect && intent == domain.HMEIntentConnect && requiredChannel == ""
 		if s.hmeConnectionSatisfies(result, intent, requiredChannel) {
-			if !explicitConnectWebSupplement {
+			if !explicitConnect || len(s.hmeIntentChannels(x, intent, mode)) == 0 {
 				return nil
 			}
 			if !x.configured {
@@ -191,18 +201,14 @@ func (s *Service) requestHMEConnection(ctx context.Context, adminID, accountID i
 					result = x.info
 				}
 			}
-			supplementChannels := s.hmeRequiredChannels(x, intent, requiredChannel, mode)
-			canSupplement := x.configured && len(supplementChannels) > 0
-			if canSupplement {
-				for _, ch := range supplementChannels {
-					if !x.providers[ch] {
-						canSupplement = false
-						break
+			// An explicitly requested repair must surface missing credentials or
+			// verification providers even when native directory access works.
+			if !x.expiredAccount && !x.expiredWeb {
+				for _, ch := range s.hmeIntentChannels(x, intent, mode) {
+					if !x.configured || !x.providers[ch] {
+						return nil
 					}
 				}
-			}
-			if !canSupplement {
-				return nil
 			}
 		}
 		if requiredChannel == "" && intent != domain.HMEIntentWebmail && result.RequiredAction != nil && result.RequiredAction.Code == "native_auth" {
@@ -309,8 +315,8 @@ func (s *Service) requestHMEConnection(ctx context.Context, adminID, accountID i
 		}
 		queued = true
 		queuedChannels = append([]string(nil), channels...)
-		updated, err := s.readHMEConnection(ctx, accountID)
-		result = updated.info
+		queuedSnapshot, err = s.readHMEConnection(ctx, accountID)
+		result = queuedSnapshot.info
 		if err != nil {
 			return err
 		}
@@ -330,7 +336,7 @@ func (s *Service) requestHMEConnection(ctx context.Context, adminID, accountID i
 		s.NotifyAutomaticLogin(accountID)
 	}
 	if err == nil && queued && mode == hmeExplicitReconnect && len(queuedChannels) > 0 {
-		result, err = s.waitForExplicitHMEConnection(ctx, accountID, intent, requiredChannel, queuedChannels, result)
+		result, err = s.waitForExplicitHMEConnection(ctx, accountID, intent, requiredChannel, queuedChannels, queuedSnapshot)
 	}
 	if errors.Is(err, ErrHMEConnectionActionRequired) && result.State != "partial" && result.State != "locked" {
 		result.State = "action_required"
@@ -371,13 +377,19 @@ func (s *Service) waitForExplicitHMEConnection(
 	intent domain.HMEConnectionIntent,
 	requiredChannel string,
 	channels []string,
-	initial domain.HMEConnectionInfo,
+	initial hmeConnectionSnapshot,
 ) (domain.HMEConnectionInfo, error) {
-	latest := initial
+	latest := initial.info
 	if hmeChannelsAuthenticated(latest, channels) && s.hmeConnectionSatisfies(latest, intent, requiredChannel) {
 		return latest, nil
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, explicitReconnectWaitTimeout)
+	timeout := explicitReconnectWaitTimeout
+	if requiredChannel != "" && intent == domain.HMEIntentCreate {
+		// The interactive page can poll after 24s. A reservation cannot proceed
+		// until the login worker publishes the specific channel it needs.
+		timeout = 75 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(explicitReconnectPollInterval)
 	defer ticker.Stop()
@@ -386,6 +398,9 @@ func (s *Service) waitForExplicitHMEConnection(
 		latest = x.info
 		if latest.State == "locked" {
 			return latest, true, ErrHMEConnectionActionRequired
+		}
+		if x.config.Revision != initial.config.Revision || !x.account.Enabled || !sameIdentity(identityOf(x.account), identityOf(initial.account)) {
+			return latest, true, wrapError(CodeAccountChanged, ErrAccountChanged, nil)
 		}
 		if hmeChannelsAuthenticated(latest, channels) && s.hmeConnectionSatisfies(latest, intent, requiredChannel) {
 			return latest, true, nil
@@ -444,6 +459,11 @@ func (s *Service) waitForExplicitHMEConnection(
 					latest.Channels.ICloudWeb.Status == StatusAuthenticated {
 					latest.State = "partial"
 				}
+				return latest, true, ErrHMEConnectionRetryWait
+			}
+			// A web login can finish without providing a mail gateway. Leave
+			// that capability check to the caller, but require the login itself.
+			if !hmeChannelsAuthenticated(latest, channels) {
 				return latest, true, ErrHMEConnectionRetryWait
 			}
 			return latest, true, nil
@@ -584,10 +604,14 @@ func (s *Service) hmeIntentChannels(x hmeConnectionSnapshot, intent domain.HMECo
 		return []string{domain.AutoLoginChannelICloudWeb}
 	default:
 		channels := make([]string, 0, 2)
-		if !accountReady {
+		// Native-only accounts need no first-time web login. A previously
+		// rejected session is different: Connect explicitly requests repair.
+		nativeOnly := mode == hmeExplicitReconnect && x.info.Channels.AppleNative.Status == StatusAuthenticated &&
+			domain.NormalizeReceiveMode(x.account.ReceiveMode) != domain.ReceiveModeWebmail
+		if !accountReady && (!nativeOnly || x.expiredAccount) {
 			channels = append(channels, domain.AutoLoginChannelAppleAccount)
 		}
-		if !webReady {
+		if !webReady && (!nativeOnly || x.expiredWeb) {
 			channels = append(channels, domain.AutoLoginChannelICloudWeb)
 		}
 		return channels

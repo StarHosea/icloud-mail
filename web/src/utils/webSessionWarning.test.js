@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeWebKeepaliveMeta } from "../api/admin/deviceAndStoreNormalizers.js";
-import { extractKeepaliveScheduleMeta, webSessionWarning } from "./keepaliveScheduleFormat.js";
+import { extractKeepaliveScheduleMeta, webConnectionPending, webSessionWarning } from "./keepaliveScheduleFormat.js";
 
 test("account enabled and past success cannot mask a rejected Web session", () => {
   const webKeepalive = normalizeWebKeepaliveMeta({
@@ -32,4 +32,20 @@ test("expired channels open the right sign-in controls and clear when recovered"
   assert.equal(webSessionWarning(account, { channels: { icloudWeb: expired } }).focus, "icloud_web");
   assert.equal(webSessionWarning(account, null, ready, ready), null);
   assert.equal(webSessionWarning(account, null, { status: "login_required" }, ready), null);
+});
+
+test("native ready does not override web repair or resurrect an old warning after login", () => {
+  const account = { enabled: true, webKeepalive: { expiredChannels: ["icloud_web", "apple_account"] } };
+  const expired = { status: "expired" };
+  const ready = { status: "authenticated" };
+  const connection = { state: "ready", channels: { appleNative: ready, appleAccount: expired, icloudWeb: expired } };
+  assert.equal(webSessionWarning(account, connection).focus, "channels");
+  connection.channels.appleAccount = ready;
+  assert.equal(webSessionWarning(account, connection, expired, expired).focus, "icloud_web");
+  connection.channels.icloudWeb = { status: "connecting" };
+  assert.equal(webConnectionPending(connection), true);
+  assert.equal(webSessionWarning(account, connection, expired, expired), null);
+  connection.channels.icloudWeb = ready;
+  assert.equal(webConnectionPending(connection), false);
+  assert.equal(webSessionWarning(account, connection, expired, expired), null);
 });

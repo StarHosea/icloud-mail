@@ -31,7 +31,7 @@
         v-if="showAutoConnectButton"
         type="primary"
         size="small"
-        :loading="autoConnecting || hmeConnection?.state === 'connecting'"
+        :loading="autoConnecting || webConnecting"
         :disabled="blocked"
         @click="triggerAutoConnect"
       >
@@ -60,7 +60,7 @@
             <el-button
               v-if="!isAccountDisabled"
               type="primary"
-              :loading="autoConnecting || hmeConnection?.state === 'connecting'"
+              :loading="autoConnecting || webConnecting"
               :disabled="blocked"
               @click="triggerAutoConnect"
             >
@@ -220,6 +220,7 @@ const isAccountDisabled = computed(() => props.account?.enabled === false || pro
 const isWebmailReceiveMode = computed(() => String(props.account?.receiveMode || props.account?.receive_mode || "").trim().toLowerCase() === "webmail");
 const nativeAuthenticated = computed(() => !isAccountLocked.value && props.hmeConnection?.channels?.appleNative?.status === "authenticated");
 const webmailNeedsReconnect = computed(() => !isAccountLocked.value && Boolean(props.webmailAuthRequired || props.hmeConnection?.requiredAction?.code === "webmail_auth_required"));
+const webConnecting = computed(() => keepaliveScheduleMod.webConnectionPending(props.hmeConnection));
 const sessionWarning = computed(() => keepaliveScheduleMod.webSessionWarning(props.account, props.hmeConnection, props.webSession, session.value));
 const statusLabel = computed(() => session.value?.health === "retry_wait" ? tt("等待续期重试", "Waiting to retry renewal") : ({ authenticated: tt("已登录", "Signed in"), expired: tt("需重新登录", "Sign-in required"), verification_required: tt("待验证", "Verification required") }[session.value?.status] || tt("未登录", "Not signed in")));
 
@@ -362,7 +363,7 @@ const sessionNextRefreshText = computed(() => {
 const unifiedBadgeType = computed(() => {
   if (isAccountLocked.value) return "danger";
   if (isAccountDisabled.value) return "info";
-  if (props.autoConnecting || props.hmeConnection?.state === "connecting") return "primary";
+  if (props.autoConnecting || webConnecting.value) return "primary";
   if (sessionWarning.value || webmailNeedsReconnect.value || session.value?.health === "retry_wait" || props.hmeConnection?.state === "retry_wait" || props.hmeConnection?.state === "action_required") return "warning";
   if (nativeAuthenticated.value || accountAuthenticated.value || props.webAuthenticated || props.hmeConnection?.operations?.create || props.hmeConnection?.operations?.sync) return "success";
   return "info";
@@ -370,7 +371,7 @@ const unifiedBadgeType = computed(() => {
 const unifiedShortState = computed(() => {
   if (isAccountLocked.value) return tt("已封禁", "Locked");
   if (isAccountDisabled.value) return tt("已停用", "Disabled");
-  if (props.autoConnecting || props.hmeConnection?.state === "connecting") return tt("正在自动连接", "Connecting…");
+  if (props.autoConnecting || webConnecting.value) return tt("正在自动连接", "Connecting…");
   if (sessionWarning.value) return sessionWarning.value.label;
   if (webmailNeedsReconnect.value) return tt("网页收件待重连", "Webmail Reconnect Needed");
   if ((nativeAuthenticated.value || accountAuthenticated.value) && props.webAuthenticated) return tt("全部就绪", "All Connected");
@@ -383,7 +384,7 @@ const unifiedStatusText = computed(() => {
   const prefix = tt("隐私邮箱：", "Hide My Email: ");
   if (isAccountLocked.value) return `${prefix}${tt("账号已封禁", "Account Locked")}`;
   if (isAccountDisabled.value) return `${prefix}${tt("账号已停用", "Account Disabled")}`;
-  if (props.autoConnecting || props.hmeConnection?.state === "connecting") return `${prefix}${tt("正在自动连接…", "Connecting…")}`;
+  if (props.autoConnecting || webConnecting.value) return `${prefix}${tt("正在自动连接…", "Connecting…")}`;
   if (sessionWarning.value) return `${prefix}${sessionWarning.value.label}`;
   if (webmailNeedsReconnect.value) return `${prefix}${tt("目录正常，网页收件需重连", "Directory OK · Webmail needs reconnect")}`;
   if (nativeAuthenticated.value && props.webAuthenticated) return `${prefix}${tt("设备与网页均已连接", "Device & Web Connected")}`;
@@ -421,7 +422,7 @@ const showAutoConnectButton = computed(
     !isAccountLocked.value &&
     !isAccountDisabled.value &&
     Boolean(props.hmeConnection?.autoConnectCapable || props.hmeConnection?.localDeviceReady) &&
-    (webmailNeedsReconnect.value || !props.webAuthenticated || (!nativeAuthenticated.value && !accountAuthenticated.value)),
+    (webConnecting.value || sessionWarning.value || webmailNeedsReconnect.value || !props.webAuthenticated || (!nativeAuthenticated.value && !accountAuthenticated.value)),
 );
 const autoConnectButtonLabel = computed(() => {
   if (webmailNeedsReconnect.value) return tt("本机一键重连网页会话", "Reconnect Web Session");

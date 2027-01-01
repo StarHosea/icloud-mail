@@ -170,85 +170,87 @@ func isGenericAccountCreation412(err error) bool {
 	return upstream.AccountFailure == nil || upstream.AccountFailure.Evidence == "account_creation_rejected"
 }
 
-// probeAliasWithSessionRecovery handles user-triggered manual/batch alias
-// creation when Native-First idle policies let short-lived Apple Account/Web
-// sessions expire: under "auto" it first falls back to an already-authenticated
-// icloud_web session (healing apple_account in the background), and otherwise
-// requests an on-demand trusted-device reconnect before retrying once.
-func (s *Server) probeAliasWithSessionRecovery(ctx context.Context, creator manualChannelAliasCreator, accountID int64, channel string) (domain.Alias, error) {
-	alias, err := creator.ProbeAliasWithChannel(ctx, accountID, channel)
-	if err == nil {
-		return alias, nil
-	}
+func aliasReservationUncertain(err error) bool {
 	var pending interface{ PendingConfirmation() bool }
 	var uncertain interface{ RemoteSideEffectPossible() bool }
-	ambiguous := errors.Is(err, hmesync.ErrAliasConfirmationPending) ||
+	return errors.Is(err, hmesync.ErrAliasConfirmationPending) ||
 		(errors.As(err, &pending) && pending.PendingConfirmation()) ||
 		(errors.As(err, &uncertain) && uncertain.RemoteSideEffectPossible())
-	if ambiguous || ctx.Err() != nil {
+}
+
+func recoverAliasChannel(ctx context.Context, svc hmeConnectionService, id int64, channel string) error {
+	if targeted, ok := svc.(interface {
+		RecoverAliasCreationChannel(context.Context, int64, string) error
+	}); ok {
+		return targeted.RecoverAliasCreationChannel(ctx, id, channel)
+	}
+	// Older adapters can return "connecting" without an error. Never retry
+	// based on the aggregate native/creation readiness of another channel.
+	info, err := svc.RequestHMEConnection(ctx, 0, id, domain.HMEIntentConnect)
+	if err != nil {
+		return err
+	}
+	status := info.Channels.ICloudWeb.Status
+	if channel == domain.AutoLoginChannelAppleAccount {
+		status = info.Channels.AppleAccount.Status
+	}
+	if status != hmesync.StatusAuthenticated {
+		return hmesync.ErrHMEConnectionRetryWait
+	}
+	return nil
+}
+
+// Retry only a definite rejection, on the channel whose login was confirmed.
+func (s *Server) probeAliasWithSessionRecovery(ctx context.Context, creator manualChannelAliasCreator, accountID int64, channel string) (domain.Alias, error) {
+	alias, err := creator.ProbeAliasWithChannel(ctx, accountID, channel)
+	if err == nil || aliasReservationUncertain(err) || ctx.Err() != nil {
 		return alias, err
 	}
-	if (channel == "" || channel == "auto") && isGenericAccountCreation412(err) {
-		connSvc, hasConn := s.hmeSyncSnapshot().(hmeConnectionService)
-		if hasConn {
-			if info, infoErr := connSvc.GetHMEConnection(ctx, accountID); infoErr == nil {
-				if info.Channels.ICloudWeb.Status != hmesync.StatusAuthenticated && (info.AutoConnectCapable || info.LocalDeviceReady) {
-					reconnCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
-					reconnInfo, _ := connSvc.RequestHMEConnection(reconnCtx, 0, accountID, domain.HMEIntentManage)
-					cancel()
-					info = reconnInfo
-				}
-				if info.Channels.ICloudWeb.Status == hmesync.StatusAuthenticated {
-					return creator.ProbeAliasWithChannel(ctx, accountID, domain.AutoLoginChannelICloudWeb)
-				}
-			}
-		}
+	auto := channel == "" || channel == "auto" || channel == domain.ReceiveModeNative
+	fallback412 := auto && isGenericAccountCreation412(err)
+	if !fallback412 && !errors.Is(err, hmesync.ErrSessionExpired) && !errors.Is(err, hmesync.ErrLoginRequired) {
 		return alias, err
 	}
-	if !errors.Is(err, hmesync.ErrSessionExpired) && !errors.Is(err, hmesync.ErrLoginRequired) {
-		return alias, err
-	}
-	connSvc, hasConn := s.hmeSyncSnapshot().(hmeConnectionService)
-	if !hasConn {
+	connSvc, ok := s.hmeSyncSnapshot().(hmeConnectionService)
+	if !ok {
 		return alias, err
 	}
 	info, infoErr := connSvc.GetHMEConnection(ctx, accountID)
-	if infoErr != nil {
+	if infoErr != nil || info.State == "locked" {
 		return alias, err
 	}
+	canRecover := info.AutoConnectCapable || info.LocalDeviceReady
 	code := hmesync.Code(err)
-	isAccountErr := code == hmesync.CodeAccountSessionExpired || code == hmesync.CodeAccountLoginRequired ||
+	accountError := code == hmesync.CodeAccountSessionExpired || code == hmesync.CodeAccountLoginRequired ||
 		(code == "" && info.Channels.AppleAccount.Status != hmesync.StatusAuthenticated)
-	if (channel == "" || channel == "auto" || channel == domain.ReceiveModeNative) &&
-		isAccountErr &&
-		info.Channels.ICloudWeb.Status == hmesync.StatusAuthenticated {
-		webAlias, webErr := creator.ProbeAliasWithChannel(ctx, accountID, domain.AutoLoginChannelICloudWeb)
-		if webErr == nil {
-			if info.AutoConnectCapable || info.LocalDeviceReady {
+	target := channel
+	if auto {
+		target = domain.AutoLoginChannelICloudWeb
+		if accountError && !fallback412 {
+			target = domain.AutoLoginChannelAppleAccount
+		}
+		if (fallback412 || accountError) && info.Channels.ICloudWeb.Status == hmesync.StatusAuthenticated {
+			webAlias, webErr := creator.ProbeAliasWithChannel(ctx, accountID, domain.AutoLoginChannelICloudWeb)
+			if webErr == nil && !fallback412 && canRecover {
 				go func() {
 					bgCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 					defer cancel()
-					_, _ = connSvc.RequestHMEConnection(bgCtx, 0, accountID, domain.HMEIntentConnect)
+					_ = recoverAliasChannel(bgCtx, connSvc, accountID, domain.AutoLoginChannelAppleAccount)
 				}()
 			}
-			return webAlias, nil
-		}
-		if !errors.Is(webErr, hmesync.ErrSessionExpired) && !errors.Is(webErr, hmesync.ErrLoginRequired) {
-			return webAlias, webErr
-		}
-	}
-	if (info.AutoConnectCapable || info.LocalDeviceReady) && ctx.Err() == nil {
-		reconnCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
-		reconnInfo, reconnErr := connSvc.RequestHMEConnection(reconnCtx, 0, accountID, domain.HMEIntentConnect)
-		cancel()
-		if reconnErr == nil || reconnInfo.Satisfies(domain.HMEIntentCreate) {
-			return creator.ProbeAliasWithChannel(ctx, accountID, channel)
-		}
-		if errors.Is(reconnErr, hmesync.ErrHMEConnectionRetryWait) {
-			return domain.Alias{}, reconnErr
+			if fallback412 || webErr == nil || aliasReservationUncertain(webErr) ||
+				(!errors.Is(webErr, hmesync.ErrSessionExpired) && !errors.Is(webErr, hmesync.ErrLoginRequired)) {
+				return webAlias, webErr
+			}
 		}
 	}
-	return alias, err
+	if !canRecover || ctx.Err() != nil {
+		return alias, err
+	}
+	if err := recoverAliasChannel(ctx, connSvc, accountID, target); err != nil {
+		return domain.Alias{}, err
+	}
+	return creator.ProbeAliasWithChannel(ctx, accountID, target)
 }
 
 func classifyManualAliasError(err error) adminAPIAppleError {

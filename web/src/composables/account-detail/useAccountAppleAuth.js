@@ -10,6 +10,7 @@ import {
   verifyAppleSession,
 } from "../../api/admin.js";
 import { tt } from "../../i18n/index.js";
+import { webConnectionPending } from "../../utils/keepaliveScheduleFormat.js";
 import { manualLoginRegion } from "../../utils/autoLogin.js";
 import { showRequestError, successMessage } from "../../utils/feedback.js";
 import { emitApprovalChanged } from "../useApprovalRealtimeSync.js";
@@ -188,11 +189,13 @@ export function useAccountAppleAuth({
     if (!id || !isViewActive() || !isCurrentAccount(id)) return;
     const ticket = ++readSeq;
     try {
-      const prevState = hmeConnection.value?.state;
+      const previous = hmeConnection.value;
       const info = await getAccountHMEConnection(id, { bypassCache: true });
       if (ticket !== readSeq || !isViewActive() || !isCurrentAccount(id)) return;
       hmeConnection.value = info;
-      if (prevState && prevState !== info?.state) readinessCardRef.value?.reload();
+      if (previous && (previous.state !== info?.state || webConnectionPending(previous) !== webConnectionPending(info))) {
+        readinessCardRef.value?.reload();
+      }
     } catch {
       // 兼容旧版或未初始化接口，不阻断页面加载
     }
@@ -208,11 +211,12 @@ export function useAccountAppleAuth({
         readSeq++;
         hmeConnection.value = info;
         readinessCardRef.value?.reload();
-        if (
+        const connecting = webConnectionPending(info);
+        if (!connecting && (
           info.state === "ready" ||
           (intent === "create" && info.operations?.create) ||
           (intent === "webmail" && info.operations?.webmail)
-        ) {
+        )) {
           successMessage(
             intent === "webmail"
               ? tt("iCloud 网页收件已就绪。", "iCloud web mail is ready.")
@@ -220,7 +224,7 @@ export function useAccountAppleAuth({
           );
           await loadDetail({ silent: true });
           if (isCurrent()) emitApprovalChanged({ source: "apple-hme-auto-connect", accountId });
-        } else if (info.state === "connecting") {
+        } else if (connecting) {
           ElMessage({
             type: "info",
             message: tt("正在通过本机虚拟 Mac 自动连接，请稍候…", "Connecting via local virtual Mac…"),

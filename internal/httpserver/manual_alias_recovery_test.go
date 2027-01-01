@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"testing"
@@ -202,3 +203,44 @@ type codedSessionExpiredError struct{}
 func (codedSessionExpiredError) Error() string { return "account session expired" }
 func (codedSessionExpiredError) Code() string  { return hmesync.CodeAccountSessionExpired }
 func (codedSessionExpiredError) Unwrap() error { return hmesync.ErrSessionExpired }
+
+type uncertainWebReservation struct{}
+
+func (uncertainWebReservation) Error() string                  { return "web reserve response lost" }
+func (uncertainWebReservation) Unwrap() error                  { return hmesync.ErrSessionExpired }
+func (uncertainWebReservation) RemoteSideEffectPossible() bool { return true }
+
+func TestAliasRecoveryWaitsForActualChannel(t *testing.T) {
+	stub := &recoveryStubHME{info: domain.HMEConnectionInfo{
+		LocalDeviceReady: true, State: "ready", Operations: domain.HMEConnectionOperations{Create: true},
+		Channels: domain.HMEConnectionChannels{AppleNative: domain.HMEAppleNativeConnection{Status: hmesync.StatusAuthenticated}},
+	}}
+	calls := 0
+	stub.probeFn = func(context.Context, int64, string) (domain.Alias, error) {
+		calls++
+		return domain.Alias{}, hmesync.ErrLoginRequired
+	}
+	s := &Server{hmeSync: stub}
+	_, err := s.probeAliasWithSessionRecovery(context.Background(), stub, 17, domain.AutoLoginChannelICloudWeb)
+	if !errors.Is(err, hmesync.ErrHMEConnectionRetryWait) || calls != 1 {
+		t.Fatalf("native and account readiness must not replay web reservation: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestAliasRecoveryNeverReplaysUncertainWebFallback(t *testing.T) {
+	stub := &recoveryStubHME{info: domain.HMEConnectionInfo{LocalDeviceReady: true}}
+	stub.info.Channels.ICloudWeb.Status = hmesync.StatusAuthenticated
+	calls := 0
+	stub.probeFn = func(context.Context, int64, string) (domain.Alias, error) {
+		calls++
+		if calls == 1 {
+			return domain.Alias{}, codedSessionExpiredError{}
+		}
+		return domain.Alias{}, uncertainWebReservation{}
+	}
+	s := &Server{hmeSync: stub}
+	_, err := s.probeAliasWithSessionRecovery(context.Background(), stub, 17, "auto")
+	if !errors.Is(err, uncertainWebReservation{}) || calls != 2 || stub.reconnCalls != 0 {
+		t.Fatalf("uncertain reserve replayed: calls=%d reconnects=%d err=%v", calls, stub.reconnCalls, err)
+	}
+}

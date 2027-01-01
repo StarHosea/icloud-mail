@@ -65,12 +65,25 @@ function translateText(zh, en, params = {}) {
   return String(zh || "").replace(/\{(\w+)\}/g, (_, k) => params[k] ?? "");
 }
 
+export function webConnectionPending(connection) {
+  return connection?.state === "connecting" ||
+    [connection?.channels?.icloudWeb, connection?.channels?.appleAccount].some(
+      (channel) => ["connecting", "logging_in", "waiting_code"].includes(channel?.status),
+    );
+}
+
 export function webSessionWarning(account, connection, webSession, accountSession) {
   if (!account || account.enabled === false || account.accountLocked || account.mailboxType === "custom") return null;
   const expired = account.webKeepalive?.expiredChannels || [];
   const channels = connection?.channels;
-  const web = expired.includes("icloud_web") || webSession?.status === "expired" || channels?.icloudWeb?.status === "expired";
-  const managed = expired.includes("apple_account") || accountSession?.status === "expired" || channels?.appleAccount?.status === "expired";
+  // The per-channel read follows the account snapshot. Native readiness alone
+  // cannot clear a rejection, but a fresh login supersedes stale panel data.
+  function rejected(key, channel, session) {
+    if (channel?.status === "authenticated" || channel?.status === "connecting") return false;
+    return channel?.status === "expired" || expired.includes(key) || session?.status === "expired";
+  }
+  const web = rejected("icloud_web", channels?.icloudWeb, webSession);
+  const managed = rejected("apple_account", channels?.appleAccount, accountSession);
   if (!web && !managed) return null;
   const name = web && managed ? "iCloud Web / Apple Account" : web ? "iCloud Web" : "Apple Account";
   return {
