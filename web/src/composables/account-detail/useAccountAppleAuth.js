@@ -10,7 +10,7 @@ import {
   verifyAppleSession,
 } from "../../api/admin.js";
 import { tt } from "../../i18n/index.js";
-import { normalizeAutoLoginRegion } from "../../utils/autoLogin.js";
+import { manualLoginRegion } from "../../utils/autoLogin.js";
 import { showRequestError, successMessage } from "../../utils/feedback.js";
 import { emitApprovalChanged } from "../useApprovalRealtimeSync.js";
 import { useAsyncAction } from "../useAsyncAction.js";
@@ -130,9 +130,7 @@ export function useAccountAppleAuth({
     appleAuthError.value = error;
     appleLoginForm.appleId = appleSession.value?.appleId || account.value.email || "";
     appleLoginForm.password = "";
-    appleLoginForm.region = normalizeAutoLoginRegion(
-      appleSession.value?.region || account.value?.region || "global",
-    );
+    appleLoginForm.region = manualLoginRegion(account.value, appleSession.value);
     appleLoginForm.useLocalDeviceCode = Boolean(hmeConnection.value?.localDeviceReady);
     appleVerificationForm.code = "";
     Object.assign(appleAuthChallenge, { challengeId: "", flow: "" });

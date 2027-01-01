@@ -7,6 +7,12 @@ export function normalizeAutoLoginRegion(value) {
   return "global";
 }
 
+// A login_required or expired session may predate a region correction.
+export function manualLoginRegion(account, session) {
+  const activeRegion = session?.status === "authenticated" ? session.region : "";
+  return normalizeAutoLoginRegion(activeRegion || account?.region || account?.configuredLoginRegion || session?.region);
+}
+
 function resolveCodeSource(raw) {
   return raw === "external_url" ? "external_url" : "trusted_device_local";
 }

@@ -265,6 +265,7 @@ type adminAPIAccountDTO struct {
 	MarketCode               string                   `json:"market_code,omitempty"`
 	MarketLabel              string                   `json:"market_label,omitempty"`
 	Region                   string                   `json:"region,omitempty"`
+	ConfiguredLoginRegion    string                   `json:"configured_login_region,omitempty"`
 	RegionLabel              string                   `json:"region_label,omitempty"`
 	FamilyMembershipStatus   string                   `json:"family_membership_status,omitempty"`
 	FamilyGroupKey           string                   `json:"family_group_key,omitempty"`

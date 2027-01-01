@@ -10040,6 +10040,10 @@ components:
         risk_reason_detail: {type: string}
         native_authenticated: {type: boolean}
         native_session_status: {type: string, enum: [not_configured, login_required, authenticated, delegate_failed, expired, locked, error]}
+        configured_login_region:
+          type: string
+          enum: [global, cn]
+          description: 账号详情在服务分区尚未验证时提供的登录地区偏好。仅用于预填手动登录表单。
         web_keepalive:
           type: object
           properties:

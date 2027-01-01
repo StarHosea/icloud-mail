@@ -168,7 +168,7 @@ import AppleTwoFactorVerifyFields from "./AppleTwoFactorVerifyFields.vue";
 import RequestAlert from "./RequestAlert.vue";
 import * as formatMod from "../utils/format.js";
 import * as keepaliveScheduleMod from "../utils/keepaliveScheduleFormat.js";
-import { normalizeAutoLoginRegion } from "../utils/autoLogin.js";
+import { manualLoginRegion } from "../utils/autoLogin.js";
 
 const _i18n = typeof i18nMod !== "undefined" && typeof i18nMod.useI18n === "function" ? i18nMod.useI18n() : null;
 const currentLocale = () => (_i18n && _i18n.locale ? _i18n.locale.value : "zh-CN");
@@ -538,7 +538,7 @@ function openLogin() {
   if (isAccountLocked.value || blocked.value) return;
   ++sessionRequest; clearSecrets(); error.value = null;
   appleId.value = session.value?.appleId || props.appleIdHint;
-  region.value = normalizeAutoLoginRegion(session.value?.region || props.account?.region || "global");
+  region.value = manualLoginRegion(props.account, session.value);
   step.value = "login";
 }
 function manageWeb(event) {

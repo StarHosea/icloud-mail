@@ -657,6 +657,15 @@ func (s *Server) adminAPIAccountDetailPage(
 			familyObserve = &observation
 		}
 	}
+	// A saved preference can prefill manual sign-in before Apple verifies the
+	// partition. Keep it separate from Region, which describes verified services.
+	if accountDTO.Region == "" && !accountDTO.AccountLocked && effectiveMailboxType(account.MailboxType) != domain.MailboxTypeCustom {
+		if cfg, cfgErr := s.store.GetAccountAutoLoginConfig(ctx, id); cfgErr == nil {
+			accountDTO.ConfiguredLoginRegion = domain.NormalizeAuthoritativeRegion(cfg.Region)
+		} else if !errors.Is(cfgErr, store.ErrNotFound) {
+			return adminAPIAccountDetailDTO{}, cfgErr
+		}
+	}
 	if account.Proxy != nil && account.Proxy.Enabled {
 		binding, err := s.store.AccountPoolBinding(ctx, id, account.Proxy.Revision)
 		if err != nil {

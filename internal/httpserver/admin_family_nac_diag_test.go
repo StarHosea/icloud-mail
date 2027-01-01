@@ -222,7 +222,7 @@ func TestNativeDelegateRejectionActivationPartitionAndUpstreamFocus(t *testing.T
 				UpstreamMessage: "Not Implemented",
 				AttemptedOrigin: "setup.icloud.com.cn",
 			},
-			wantSubstrings: []string{"HTTP 401（Not Implemented）", "已停止自动重试", "setup.icloud.com.cn（中国大陆/云上贵州）"},
+			wantSubstrings: []string{"HTTP 401（Not Implemented）", "已停止自动重试", "setup.icloud.com.cn（中国大陆/云上贵州）", "管理 Apple 连接", "Apple 账号网页"},
 			wantOrigin:     "setup.icloud.com.cn",
 			wantAppleMsg:   "Not Implemented",
 		},
