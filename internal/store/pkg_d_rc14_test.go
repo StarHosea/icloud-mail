@@ -299,6 +299,44 @@ func TestMigrateSchemaRuntimeGuardV1RepairsCooldownLastObservedAtColumns(t *test
 	}
 }
 
+func TestMigrateSchemaRuntimeGuardV1RepairsMissingFastPathLeaseTable(t *testing.T) {
+	now := time.Date(2027, 1, 1, 14, 0, 0, 0, time.UTC)
+	var executed []string
+	conn := &stubConn{
+		queryFn: func(q string, args []driver.NamedValue) (driver.Rows, error) {
+			if strings.Contains(q, "FROM information_schema.tables") {
+				missing := len(args) >= 1 && args[0].Value == "credential_publish_fastpath_lease"
+				return &stubRows{cols: []string{"exists"}, data: [][]driver.Value{{!missing}}}, nil
+			}
+			if strings.Contains(q, "FROM information_schema.columns") {
+				return &stubRows{cols: []string{"exists"}, data: [][]driver.Value{{true}}}, nil
+			}
+			return &stubRows{}, nil
+		},
+		execFn: func(q string, _ []driver.NamedValue) (driver.Result, error) {
+			executed = append(executed, q)
+			return driver.RowsAffected(0), nil
+		},
+	}
+	s := newStubStore(conn, now)
+	defer s.db.Close()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	if err := s.migrateSchemaRuntimeGuardV1(context.Background(), tx); err != nil {
+		t.Fatalf("migrateSchemaRuntimeGuardV1: %v", err)
+	}
+	if len(executed) != 2 ||
+		!strings.Contains(executed[0], "CREATE TABLE IF NOT EXISTS credential_publish_fastpath_lease") ||
+		!strings.Contains(executed[1], "INSERT INTO credential_publish_fastpath_lease") {
+		t.Fatalf("expected CREATE TABLE and INSERT repair DDLs for credential_publish_fastpath_lease, got %v", executed)
+	}
+}
+
 func TestSpreadClusteredRuntimeJobs(t *testing.T) {
 	now := time.Date(2026, 12, 28, 2, 0, 0, 0, time.UTC)
 

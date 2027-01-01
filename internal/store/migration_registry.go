@@ -12,7 +12,7 @@ import (
 
 const (
 	schemaRuntimeGuardSlug       = "schema_runtime_guard_v1"
-	currentSchemaContentRevision = "rc21-2026-12-30-v1"
+	currentSchemaContentRevision = "rc21-2027-01-01-v1"
 )
 
 type schemaRevision struct {
@@ -231,6 +231,20 @@ func (s *Store) migrateSchemaRuntimeGuardV1(ctx context.Context, tx *sql.Tx) err
 		}
 		if _, err := s.txExecContext(ctx, tx, item.ddl); err != nil {
 			return fmt.Errorf("ensure %s.%s: %w", item.table, item.column, err)
+		}
+	}
+	fastPathLeaseExists, err := s.pgTableExists(ctx, tx, "credential_publish_fastpath_lease")
+	if err != nil {
+		return err
+	}
+	if !fastPathLeaseExists {
+		for _, ddl := range []string{
+			`CREATE TABLE IF NOT EXISTS credential_publish_fastpath_lease (id INTEGER PRIMARY KEY CHECK(id=1), holder_id TEXT NOT NULL DEFAULT '', lease_until TIMESTAMPTZ NOT NULL DEFAULT to_timestamp(0), revoked BOOLEAN NOT NULL DEFAULT FALSE) WITH (fillfactor = 50)`,
+			`INSERT INTO credential_publish_fastpath_lease(id,holder_id,lease_until,revoked) VALUES(1,'',to_timestamp(0),FALSE) ON CONFLICT(id) DO NOTHING`,
+		} {
+			if _, err := s.txExecContext(ctx, tx, ddl); err != nil {
+				return fmt.Errorf("ensure credential_publish_fastpath_lease: %w", err)
+			}
 		}
 	}
 	return nil
