@@ -24,12 +24,31 @@ import (
 
 var ErrNativeAuthCompletionPending = errors.New("NATIVE_AUTH_COMPLETION_PENDING")
 
+// Only a failed Web repair start after verified native 2FA may be restarted.
+// Never reuse an expired Web challenge or treat repair as completed.
+var errRepairStartExpired = errors.New("post-2FA web repair start expired")
+
+func repairStartError(err error, verified bool, status string) error {
+	if verified && status == "" && (errors.Is(err, hmesync.ErrSessionExpired) || errors.Is(err, apple.ErrInvalidSession)) {
+		return errors.Join(errRepairStartExpired, err)
+	}
+	return err
+}
+
 func retryableNativeCompletionError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) ||
 		matchesAccountRiskStateError(err) || errors.Is(err, applenative.ErrRateLimited) || errors.Is(err, apple.ErrRateLimited) || apple.IsRateLimited(err) ||
 		errors.Is(err, applenative.ErrInvalidCredentials) || errors.Is(err, applenative.ErrNativeSessionExpired) ||
 		errors.Is(err, applenative.ErrNativeTermsMismatch) || errors.Is(err, ErrChallengeExpired) || errors.Is(err, ErrAccountUnavailable) ||
-		errors.Is(err, apple.ErrInvalidSession) || errors.Is(err, store.ErrNativeAccountChanged) {
+		errors.Is(err, store.ErrNativeAccountChanged) {
+		return false
+	}
+	if errors.Is(err, errRepairStartExpired) {
+		return !isFatalSetupAccountIdentityError(err) && !isFatalTermsBridgeError(err) &&
+			!errors.Is(err, hmesync.ErrAccountActionRequired) && !errors.Is(err, apple.ErrTermsRequired) &&
+			!errors.Is(err, applenative.ErrRiskBlocked) && !errors.Is(err, applenative.ErrAccountRepairRequired)
+	}
+	if errors.Is(err, apple.ErrInvalidSession) || errors.Is(err, hmesync.ErrSessionExpired) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -133,6 +152,8 @@ func post2FAFailureSummary(err error) string {
 		return "invalid_credentials"
 	case errors.Is(err, applenative.ErrNativeSessionExpired):
 		return "session_expired"
+	case errors.Is(err, hmesync.ErrSessionExpired), errors.Is(err, apple.ErrInvalidSession):
+		return "web_session_expired"
 	case errors.Is(err, applenative.ErrAppTokenMissing):
 		return "app_token_missing"
 	case errors.Is(err, applenative.ErrDelegateRejected):
@@ -428,7 +449,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 						ch.webRepairTermsPending = true
 						ch.webRepairPreGSA = false
 					}
-					return abortWithRisk(mapWebRepairBridgeError(bridgeErr))
+					return abortWithRisk(repairStartError(mapWebRepairBridgeError(bridgeErr), ch.codeVerified, res.Status))
 				}
 				if res.Status == "two_factor_required" && res.ChallengeID != "" {
 					keepChallengePassword = true

@@ -62,7 +62,7 @@ func writeNativeAuthCompletionPending(c *gin.Context, err error) bool {
 		return false
 	}
 	writeAdminAPIErrorDetails(c, http.StatusServiceUnavailable, "NATIVE_AUTH_COMPLETION_PENDING",
-		"验证码已通过，后续 Apple 服务暂时超时或不可用。验证会话已保留，请重试完成接入，无需重新获取验证码",
+		"验证码已通过，后续 Apple 接入尚未完成。请在当前验证会话过期前点击「重试完成接入」，无需重新获取验证码",
 		gin.H{"verification_completed": true, "retry_without_new_code": true})
 	return true
 }

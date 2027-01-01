@@ -587,7 +587,7 @@ func seedCandidateOnboardAccount(t *testing.T, ctx context.Context, repo *liveDT
 func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 
-	runPath := func(t *testing.T, viaVerifyNativeCode, failCompletionOnce bool) {
+	runPath := func(t *testing.T, viaVerifyNativeCode bool, completionErr error) {
 		t.Helper()
 		ctx := context.Background()
 		svc, repo, cipher, _ := newOnboardTestEnv(t, now)
@@ -610,7 +610,7 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 
 		var postdataCalls atomic.Int32
 		var verifyCalls atomic.Int32
-		completionUnavailable := failCompletionOnce
+		completionUnavailable := completionErr != nil
 		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			switch r.URL.Path {
 			case "/grandslam/GsService2/validate":
@@ -656,7 +656,7 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 		}
 		client := applenative.NewGSAClient(svc.familyHTTPTransport(tr), 5*time.Second, func(context.Context) (map[string]string, error) {
 			if completionUnavailable && verifyCalls.Load() > 0 {
-				return nil, &apple.Error{Op: "get iCloud terms", Kind: apple.ErrService, Err: context.DeadlineExceeded}
+				return nil, completionErr
 			}
 			return map[string]string{
 				"X-Apple-I-MD":    "otp-d1",
@@ -705,7 +705,7 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 		if err := svc.UpdateChallengeVerification(ctx, challengeID, adminID, ch.result()); err != nil {
 			t.Fatalf("UpdateChallengeVerification: %v", err)
 		}
-		if failCompletionOnce {
+		if completionErr != nil {
 			ch.passwordBox, err = cipher.EncryptNativeChallengePassword(ch.passwordBinding(), []byte("test-password"))
 			if err != nil {
 				t.Fatal(err)
@@ -781,13 +781,16 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 	}
 
 	t.Run("verify_device_onboard_route", func(t *testing.T) {
-		runPath(t, false, false)
+		runPath(t, false, nil)
 	})
 	t.Run("verify_native_code_onboard_route", func(t *testing.T) {
-		runPath(t, true, false)
+		runPath(t, true, nil)
 	})
 	t.Run("retry_completion_without_replaying_accepted_code", func(t *testing.T) {
-		runPath(t, false, true)
+		runPath(t, false, &apple.Error{Op: "get iCloud terms", Kind: apple.ErrService, Err: context.DeadlineExceeded})
+	})
+	t.Run("resume_after_web_repair_start_expired", func(t *testing.T) {
+		runPath(t, false, repairStartError(apple.ErrInvalidSession, true, ""))
 	})
 	t.Run("finish_native_login_does_not_promote_candidate_during_onboarding", func(t *testing.T) {
 		// 专门验证防线 2：即便 ctx 未携带 inDeviceOnboardContextKey 且内存/DB 无挑战，

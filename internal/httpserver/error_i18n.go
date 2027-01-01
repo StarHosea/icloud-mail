@@ -30,7 +30,7 @@ var exactZhToEnErrors = map[string]string{
 type bilingualCodeFallback struct{ zh, en string }
 
 var codeFallbackMessages = map[string]bilingualCodeFallback{
-	"NATIVE_AUTH_COMPLETION_PENDING": {"验证码已通过，后续 Apple 服务暂时超时或不可用。验证会话已保留，请重试完成接入，无需重新获取验证码", "Your verification code was accepted, but a later Apple service timed out or is unavailable. The verification session is retained; retry setup without requesting a new code."},
+	"NATIVE_AUTH_COMPLETION_PENDING": {"验证码已通过，后续 Apple 接入尚未完成。请在当前验证会话过期前点击「重试完成接入」，无需重新获取验证码", "Your verification code was accepted. Select Retry Setup before this verification session expires. You do not need to request a new code."},
 	"OTP_NOT_FOUND":                  {"无验证码", "No verification code available"},
 	"SYNC_UNAVAILABLE":               {"邮箱同步暂不可用，请稍后重试", "Mailbox sync is temporarily unavailable. Please retry shortly."},
 	"DATABASE_UNAVAILABLE":           {"数据库暂不可用", "Database temporarily unavailable. Please retry shortly."},
