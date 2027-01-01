@@ -247,6 +247,35 @@ func TestIsDeferrableNativeMailboxBootstrapErrorMatrix(t *testing.T) {
 	}
 }
 
+func TestIsDeferrableNativeMailboxBootstrapErrorWithParent(t *testing.T) {
+	liveCtx := context.Background()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	expiredCtx, expire := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expire()
+
+	upstreamTimeout := &apple.Error{
+		Op:   "exchange Apple session token",
+		Kind: apple.ErrService,
+		Err:  context.DeadlineExceeded,
+	}
+	if !isDeferrableNativeMailboxBootstrapErrorWithParent(liveCtx, upstreamTimeout) {
+		t.Fatal("expected upstream deadline exceeded with live parent ctx to be deferrable")
+	}
+	if !isDeferrableNativeMailboxBootstrapErrorWithParent(liveCtx, context.DeadlineExceeded) {
+		t.Fatal("expected raw deadline exceeded with live parent ctx to be deferrable")
+	}
+	if isDeferrableNativeMailboxBootstrapErrorWithParent(canceledCtx, upstreamTimeout) {
+		t.Fatal("expected canceled parent ctx to be non-deferrable")
+	}
+	if isDeferrableNativeMailboxBootstrapErrorWithParent(expiredCtx, context.DeadlineExceeded) {
+		t.Fatal("expected expired parent ctx to be non-deferrable")
+	}
+	if isDeferrableNativeMailboxBootstrapErrorWithParent(liveCtx, errors.Join(applenative.ErrAccountLocked, context.DeadlineExceeded)) {
+		t.Fatal("expected locked account joined with deadline exceeded to be non-deferrable")
+	}
+}
+
 func TestNativeAuthFinishMailboxBootstrapDeferrable429PreservesSessionAndRecordsRiskOnce(t *testing.T) {
 	const okDelegate = `<plist version="1.0"><dict><key>dsid</key><string>77701</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>mme-token-77701</string></dict></dict></dict></dict></dict></plist>`
 

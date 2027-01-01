@@ -2,8 +2,12 @@ package netproxy
 
 import (
 	"context"
+	"crypto/tls"
+	"io"
 	"net"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -171,5 +175,118 @@ func TestAccountDialFailoverSwitchesAndRetries(t *testing.T) {
 	ClearAccountRouteOverride(17)
 	if _, err := cfg.DialContext(context.Background(), "tcp", "setup.icloud.com.cn:443"); err != nil {
 		t.Fatalf("expected failover after clear override to succeed, got err=%v", err)
+	}
+}
+
+func TestAppleHTTPTransportFailoverOnUTLSHandshakeEOF(t *testing.T) {
+	t.Setenv(EnvAppleTLSProfile, string(AppleTLSProfileSafari))
+	fixture := newTestAppleTLSServer(t, true, []string{"setup.icloud.com"})
+	backendAddr := fixture.server.Listener.Addr().String()
+
+	// Proxy 1: accepts HTTP CONNECT, then immediately closes connection (EOF during uTLS handshake).
+	proxy1Ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy1Ln.Close()
+	proxy1URL := "http://" + proxy1Ln.Addr().String()
+	go func() {
+		for {
+			c, acceptErr := proxy1Ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 1024)
+				_, _ = conn.Read(buf)
+				_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+			}(c)
+		}
+	}()
+
+	// Proxy 2: accepts HTTP CONNECT and tunnels to the TLS backend server.
+	proxy2Ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy2Ln.Close()
+	proxy2URL := "http://" + proxy2Ln.Addr().String()
+	go func() {
+		for {
+			c, acceptErr := proxy2Ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 1024)
+				if _, readErr := conn.Read(buf); readErr != nil {
+					return
+				}
+				up, dialErr := net.Dial("tcp", backendAddr)
+				if dialErr != nil {
+					return
+				}
+				defer up.Close()
+				if _, writeErr := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); writeErr != nil {
+					return
+				}
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() { defer wg.Done(); _, _ = io.Copy(up, conn) }()
+				go func() { defer wg.Done(); _, _ = io.Copy(conn, up) }()
+				wg.Wait()
+			}(c)
+		}
+	}()
+
+	policy, err := ParsePolicy("", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ResetAccountRouteOverrides()
+	defer ResetAccountRouteOverrides()
+
+	var failoverCalls []int64
+	SetAccountDialFailoverHandler(func(_ context.Context, accountID, revision int64, _ string, target string) (Config, bool) {
+		if accountID != 21 || target != "setup.icloud.com:443" {
+			t.Errorf("unexpected failover args: acct=%d target=%q", accountID, target)
+			return Config{}, false
+		}
+		failoverCalls = append(failoverCalls, revision)
+		if revision == 1 {
+			return AccountConfig(proxy2URL, "", accountID, 2), true
+		}
+		return Config{}, false
+	})
+	defer SetAccountDialFailoverHandler(nil)
+
+	cfg := AccountConfig(proxy1URL, "", 21, 1)
+	cfg.Policy = &policy
+	cfg.TLSConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    fixture.rootCAs,
+		ServerName: "setup.icloud.com",
+	}
+	rt, err := cfg.AppleHTTPTransport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://setup.icloud.com/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("expected uTLS handshake EOF failover to succeed, got err=%v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "plain:") {
+		t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, string(body))
+	}
+	if len(failoverCalls) != 1 || failoverCalls[0] != 1 {
+		t.Fatalf("expected exactly one failover call from rev 1, got %v", failoverCalls)
 	}
 }

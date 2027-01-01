@@ -946,39 +946,59 @@ func (rt *appleRoundTripper) dialUnderlying(ctx context.Context, req *http.Reque
 }
 
 func (rt *appleRoundTripper) dialUTLS(ctx context.Context, req *http.Request, network, addr, serverName string, forceHTTP1ALPN bool) (*utls.UConn, error) {
-	rawConn, err := rt.dialUnderlying(ctx, req, network, addr)
-	if err != nil {
-		return nil, err
-	}
-
-	utlsCfg := rt.buildUTLSConfig(serverName, forceHTTP1ALPN)
-
-	spec, specErr := buildSafariClientHelloSpec(utlsCfg.NextProtos, utlsCfg.MinVersion, utlsCfg.MaxVersion)
-	if specErr != nil {
-		_ = rawConn.Close()
-		return nil, &utlsHandshakeError{err: specErr}
-	}
-	uconn := utls.UClient(rawConn, utlsCfg, utls.HelloCustom)
-	if applyErr := uconn.ApplyPreset(&spec); applyErr != nil {
-		_ = rawConn.Close()
-		return nil, &utlsHandshakeError{err: applyErr}
-	}
-
 	handshakeTimeout := appleDefaultHandshakeTimeout
 	if rt.base != nil && rt.base.TLSHandshakeTimeout > 0 {
 		handshakeTimeout = rt.base.TLSHandshakeTimeout
 	}
-	handshakeCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-	defer cancel()
+	var retryCfg Config
+	for attempt := 0; attempt <= maxAccountProxyFailoverAttempts; attempt++ {
+		var (
+			rawConn net.Conn
+			err     error
+		)
+		if attempt == 0 {
+			rawConn, err = rt.dialUnderlying(ctx, req, network, addr)
+		} else {
+			rawConn, err = retryCfg.DialContext(ctx, network, addr)
+		}
+		if err != nil {
+			return nil, err
+		}
 
-	if err := uconn.HandshakeContext(handshakeCtx); err != nil {
+		utlsCfg := rt.buildUTLSConfig(serverName, forceHTTP1ALPN)
+
+		spec, specErr := buildSafariClientHelloSpec(utlsCfg.NextProtos, utlsCfg.MinVersion, utlsCfg.MaxVersion)
+		if specErr != nil {
+			_ = rawConn.Close()
+			return nil, &utlsHandshakeError{err: specErr}
+		}
+		uconn := utls.UClient(rawConn, utlsCfg, utls.HelloCustom)
+		if applyErr := uconn.ApplyPreset(&spec); applyErr != nil {
+			_ = rawConn.Close()
+			return nil, &utlsHandshakeError{err: applyErr}
+		}
+
+		handshakeCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+		err = uconn.HandshakeContext(handshakeCtx)
+		cancel()
+		if err == nil {
+			return uconn, nil
+		}
 		_ = rawConn.Close()
 		if isUTLSNetworkTransportError(err) {
+			if !errors.Is(err, context.Canceled) && ctx.Err() == nil && attempt < maxAccountProxyFailoverAttempts {
+				if pc, ok := rawConn.(*accountProxyConn); ok && accountDialFailover.Load() != nil {
+					if nextCfg, switched := pc.cfg.Failover(ctx, addr); switched {
+						retryCfg = nextCfg
+						continue
+					}
+				}
+			}
 			return nil, err
 		}
 		return nil, &utlsHandshakeError{err: err}
 	}
-	return uconn, nil
+	return nil, errors.New("uTLS handshake failover attempts exhausted")
 }
 
 // isUTLSNetworkTransportError identifies transient network/proxy disconnect or

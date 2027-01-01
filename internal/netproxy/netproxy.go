@@ -340,11 +340,23 @@ func (c Config) Failover(ctx context.Context, targetAddress string) (Config, boo
 	return nextCfg, true
 }
 
+type accountProxyConn struct {
+	net.Conn
+	cfg Config
+}
+
+func wrapAccountProxyConn(conn net.Conn, cfg Config) net.Conn {
+	if conn == nil || cfg.accountID <= 0 || cfg.revision <= 0 || cfg.Upstream != "" {
+		return conn
+	}
+	return &accountProxyConn{Conn: conn, cfg: cfg}
+}
+
 func (c Config) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	active := c.resolveActiveRoute()
 	conn, err := active.dialContext(ctx, network, address)
 	if err == nil {
-		return conn, nil
+		return wrapAccountProxyConn(conn, active), nil
 	}
 	var failure *ConnectError
 	if !errors.As(err, &failure) || failure.Hop != "endpoint" || errors.Is(err, ErrBlockedAddress) || ctx.Err() == context.Canceled {
@@ -365,7 +377,7 @@ func (c Config) DialContext(ctx context.Context, network, address string) (net.C
 		active = nextCfg
 		conn, err = active.dialContext(ctx, network, address)
 		if err == nil {
-			return conn, nil
+			return wrapAccountProxyConn(conn, active), nil
 		}
 		var nextFailure *ConnectError
 		if !errors.As(err, &nextFailure) || nextFailure.Hop != "endpoint" || errors.Is(err, ErrBlockedAddress) || ctx.Err() == context.Canceled {

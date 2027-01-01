@@ -279,15 +279,16 @@ func existingNativeICloudMailbox(account domain.Account, urls map[string]string)
 	return ""
 }
 
-func isDeferrableNativeMailboxBootstrapError(err error) bool {
+const nativeLoginWebMailboxBootstrapTimeout = 25 * time.Second
+
+func isFatalNativeMailboxBootstrapError(err error) bool {
 	if err == nil {
 		return false
 	}
 	var appleErr *apple.Error
 	hasAccountAction := errors.As(err, &appleErr) && appleErr != nil && appleErr.AccountAction != nil
-	if hasAccountAction ||
+	return hasAccountAction ||
 		errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, applenative.ErrICloudTermsStillPending) ||
 		errors.Is(err, ErrICloudTermsStillPending) ||
 		errors.Is(err, apple.ErrTermsRequired) ||
@@ -306,7 +307,11 @@ func isDeferrableNativeMailboxBootstrapError(err error) bool {
 		(applenative.IsInvalidMacIdentityDelegateError(err) && !applenative.IsUnprovenInvalidMacIdentityDelegateError(err)) ||
 		isFatalSetupAccountIdentityError(err) ||
 		errors.Is(err, store.ErrNativeAccountChanged) ||
-		errors.Is(err, ErrAccountUnavailable) {
+		errors.Is(err, ErrAccountUnavailable)
+}
+
+func isDeferrableNativeMailboxBootstrapError(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || isFatalNativeMailboxBootstrapError(err) {
 		return false
 	}
 	// Web verification for mailbox setup is independent of the native
@@ -330,6 +335,23 @@ func isDeferrableNativeMailboxBootstrapError(err error) bool {
 		return false
 	}
 	return false
+}
+
+func isDeferrableNativeMailboxBootstrapErrorWithParent(parentCtx context.Context, err error) bool {
+	if err == nil || (parentCtx != nil && parentCtx.Err() != nil) {
+		return false
+	}
+	if isDeferrableNativeMailboxBootstrapError(err) {
+		return true
+	}
+	if isFatalNativeMailboxBootstrapError(err) || stopDelegateActivation(err) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func mailboxBootstrapRetryAfterSeconds(err error, now time.Time) int {
@@ -636,7 +658,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 			nativeMailboxNeedsBridge = true
 			return nil
 		}
-		if hasValidDelegate() && isDeferrableNativeMailboxBootstrapError(nativeMailErr) {
+		if hasValidDelegate() && isDeferrableNativeMailboxBootstrapErrorWithParent(ctx, nativeMailErr) {
 			deferNativeMailboxBootstrap("native_setup", nativeMailErr)
 			return nil
 		}
@@ -665,8 +687,14 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 		if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, ch.account); paceErr != nil {
 			return paceErr
 		}
+		bootCtx := ctx
+		if hasValidDelegate() && err == nil && nativeMailboxNeedsBridge {
+			var cancelBoot context.CancelFunc
+			bootCtx, cancelBoot = context.WithTimeout(ctx, nativeLoginWebMailboxBootstrapTimeout)
+			defer cancelBoot()
+		}
 		bootDelegate, claimedMail, bootErr := s.bootstrapFirstICloudMailboxForNativeLogin(
-			ctx, ch.adminID, account, state, ch.transport, activeHeaders, ch.client, plainPassword,
+			bootCtx, ch.adminID, account, state, ch.transport, activeHeaders, ch.client, plainPassword,
 		)
 		if bootErr == nil {
 			delegate = bootDelegate
@@ -675,7 +703,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 			mailboxBootstrapWarning = ""
 			ch.deferredRiskErr = nil
 			err = nil
-		} else if hasValidDelegate() && err == nil && nativeMailboxNeedsBridge && isDeferrableNativeMailboxBootstrapError(bootErr) {
+		} else if hasValidDelegate() && err == nil && nativeMailboxNeedsBridge && isDeferrableNativeMailboxBootstrapErrorWithParent(ctx, bootErr) {
 			nativeMailboxNeedsBridge = false
 			deferNativeMailboxBootstrap("web_bridge", bootErr)
 		} else if hasValidDelegate() && err == nil && nativeMailboxNeedsBridge {
