@@ -807,7 +807,7 @@ func TestCNSetupNotImplementedFallsBackWithoutWebTerms(t *testing.T) {
 		serverProblemPlist := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer><key>status-message</key><string>发生服务器问题，无法使用 Apple ID 登录。请稍后尝试登录。</string></dict></dict></dict></plist>`
 		tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			hosts = append(hosts, r.URL.Host)
-			if r.URL.Path != "/setup/iosbuddy/loginDelegates" {
+			if r.URL.Path != "/setup/iosbuddy/loginDelegates" && r.URL.Path != "/setup/prefpane/loginDelegates" {
 				t.Fatalf("unexpected setup request: %s", r.URL)
 			}
 			if r.URL.Host == "setup.icloud.com.cn" {
@@ -821,10 +821,73 @@ func TestCNSetupNotImplementedFallsBackWithoutWebTerms(t *testing.T) {
 		if res.Status == "authenticated" ||
 			applenative.DelegateUpstreamReason(err) != "server_blocking_signin" ||
 			applenative.DelegateAttemptedOrigin(err) != "setup.icloud.com" ||
-			len(hosts) != 2 || hosts[0] != "setup.icloud.com.cn" || hosts[1] != "setup.icloud.com" ||
+			len(hosts) != 3 || hosts[0] != "setup.icloud.com.cn" || hosts[1] != "setup.icloud.com" || hosts[2] != "setup.icloud.com" ||
 			pre != 0 || mail != 0 {
 			t.Fatalf("status=%q err=%v reason=%q origin=%q hosts=%v web=%d mail=%d",
 				res.Status, err, applenative.DelegateUpstreamReason(err), applenative.DelegateAttemptedOrigin(err), hosts, pre, mail)
+		}
+	})
+
+	t.Run("iosbuddy_server_problem_disambiguated_to_terms_and_recovered", func(t *testing.T) {
+		svc, repo, cipher := newTestDeviceService(t, nil)
+		svc.repo = &finishTestRepo{fakeDeviceRepo: repo, sessions: map[int64]domain.NativeSession{}}
+		account := domain.Account{ID: 19, Email: "user19@icloud.com", AppleLoginID: "user19@example.com"}
+		repo.accounts[account.ID] = account
+		bridge := &nativeFinishTestBridge{}
+		svc.forwarding = bridge
+		var iosbuddyGlobalCalls int
+		var termsAccepted bool
+		serverProblemPlist := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer><key>status-message</key><string>发生服务器问题，无法使用 Apple ID 登录。请稍后尝试登录。</string></dict></dict></dict></plist>`
+		prefTermsPlist := `<plist version="1.0"><dict><key>ErrorID</key><string>MOBILEME_TERMS_OF_SERVICE_UPDATE</string><key>description</key><string>This account needs to accept the ToS</string><key>localizedError</key><string>MOBILEME_TERMS_OF_SERVICE_UPDATE</string></dict></plist>`
+		termsHTML := `<html><body><form>
+<input type="hidden" name="appleid_field" value="user19@example.com">
+<input type="hidden" name="setuptoken_field" value="setup-tok-19">
+<input type="hidden" name="tosversion_field" value="1">
+<input type="hidden" name="amstosversion_field" value="2">
+</form></body></html>`
+		okPlist := `<plist version="1.0"><dict><key>dsid</key><string>191919</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>tok-cn-recovered</string></dict><key>appleAccountInfo</key><dict><key>primaryEmail</key><string>user19@icloud.com</string></dict><key>quota</key><dict><key>url</key><string>https://p208-quota.icloud.com.cn/quotaservice</string></dict></dict></dict></dict></dict></plist>`
+		tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch {
+			case r.URL.Host == "setup.icloud.com.cn" && (r.URL.Path == "/setup/iosbuddy/loginDelegates" || r.URL.Path == "/setup/update_account_ui"):
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("Not Implemented\n")), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/iosbuddy/loginDelegates":
+				iosbuddyGlobalCalls++
+				if iosbuddyGlobalCalls == 1 {
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(serverProblemPlist)), Request: r}, nil
+				}
+				if !termsAccepted {
+					t.Fatal("second iosbuddy call happened before terms acceptance")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(okPlist)), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/prefpane/loginDelegates":
+				return &http.Response{StatusCode: http.StatusConflict, Header: http.Header{"X-Apple-Reason-Code": []string{"4001"}}, Body: io.NopCloser(strings.NewReader(prefTermsPlist)), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/update_account_ui":
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader(termsHTML)), Request: r}, nil
+			case r.URL.Host == "setup.icloud.com" && strings.HasPrefix(r.URL.Path, "/setup/web/basic_auth_update_account/"):
+				termsAccepted = true
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"success":true}`)), Request: r}, nil
+			default:
+				t.Fatalf("unexpected setup request: %s", r.URL)
+				return nil, nil
+			}
+		})
+		ch := newFinishTestChallenge(t, svc, account, "cn", tr)
+		res, err := svc.finishNativeLogin(t.Context(), ch)
+		pre, _, mail := bridge.snapshotCounts()
+		if err != nil || res.Status != "authenticated" || !termsAccepted || iosbuddyGlobalCalls != 2 || pre != 0 || mail != 0 {
+			t.Fatalf("status=%q err=%v termsAccepted=%v iosbuddyGlobalCalls=%d web=%d mail=%d",
+				res.Status, err, termsAccepted, iosbuddyGlobalCalls, pre, mail)
+		}
+		sess, err := svc.repo.GetNativeSession(t.Context(), account.ID)
+		if err != nil {
+			t.Fatalf("GetNativeSession: %v", err)
+		}
+		sec, err := cipher.DecryptNativeSession(account.ID, sess.SessionCiphertext, account.AppleLoginID)
+		if err != nil {
+			t.Fatalf("DecryptNativeSession: %v", err)
+		}
+		if got := sec.AuthoritativeRegion(); got != "cn" {
+			t.Fatalf("AuthoritativeRegion=%q want cn (urls=%+v)", got, sec.ServiceDataURLs)
 		}
 	})
 }

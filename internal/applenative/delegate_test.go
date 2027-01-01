@@ -472,6 +472,57 @@ func TestDelegateServerProblemIsNotActivation(t *testing.T) {
 	}
 }
 
+func TestDelegatePrefpaneMobileMeTermsUpdateClassification(t *testing.T) {
+	termsPlist := `<plist version="1.0"><dict><key>ErrorID</key><string>MOBILEME_TERMS_OF_SERVICE_UPDATE</string><key>description</key><string>This account needs to accept the ToS</string><key>localizedError</key><string>MOBILEME_TERMS_OF_SERVICE_UPDATE</string></dict></plist>`
+	tr := nacDelegateTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusConflict,
+			Header:     http.Header{"X-Apple-Reason-Code": []string{"4001"}},
+			Body:       io.NopCloser(strings.NewReader(termsPlist)),
+			Request:    r,
+		}, nil
+	})
+	_, prefTermsErr := LoginDelegatesPrefpane(context.Background(), DelegateV2Input{
+		Transport:       tr,
+		Email:           "u@example.com",
+		AltDSID:         "1",
+		PET:             "pet",
+		Region:          "global",
+		PreferredOrigin: "https://setup.icloud.com",
+		NACReason:       "nac_not_requested",
+	})
+	if prefTermsErr == nil {
+		t.Fatal("expected error from 409 MOBILEME_TERMS_OF_SERVICE_UPDATE")
+	}
+	if got := DelegateDiagnosticCode(prefTermsErr); got != "DELEGATE_HTTP_409_MOBILEME_TERMS_OF_SERVICE_UPDATE" {
+		t.Fatalf("DelegateDiagnosticCode=%q want DELEGATE_HTTP_409_MOBILEME_TERMS_OF_SERVICE_UPDATE", got)
+	}
+	if got := DelegateUpstreamReason(prefTermsErr); got != "terms_required" {
+		t.Fatalf("DelegateUpstreamReason=%q want terms_required", got)
+	}
+	if !IsDelegateActivationTermsError(prefTermsErr) {
+		t.Fatalf("IsDelegateActivationTermsError=false want true")
+	}
+	if got := classifyDelegateReason("This account needs to accept the ToS"); got != "terms_required" {
+		t.Fatalf("classifyDelegateReason=%q want terms_required", got)
+	}
+
+	serverBlockingErr := &DelegateError{
+		Code:           "DELEGATE_MOBILEME_STATUS_1",
+		UpstreamReason: "server_blocking_signin",
+	}
+	if got := PreferDelegateError(serverBlockingErr, prefTermsErr); got != prefTermsErr {
+		t.Fatalf("PreferDelegateError(serverBlocking, terms)=%v want terms error", got)
+	}
+	unproven3005Err := AttachDelegateNACDiagnostics(&DelegateError{
+		Code:           "DELEGATE_HTTP_400_REASON_3005",
+		UpstreamReason: "invalid_mac_identity",
+	}, false, "nac_not_requested", "")
+	if got := PreferDelegateError(unproven3005Err, prefTermsErr); got != prefTermsErr {
+		t.Fatalf("PreferDelegateError(unproven3005, terms)=%v want terms error", got)
+	}
+}
+
 func TestDelegateMobileMeStatus1CrossPartitionAndUpstreamExtraction(t *testing.T) {
 	okPlist := `<plist version="1.0"><dict><key>dsid</key><string>12345</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>tok-cn-ok</string></dict></dict></dict></dict></dict></plist>`
 	bareStatus1Plist := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer></dict></dict></dict></plist>`

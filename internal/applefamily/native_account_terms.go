@@ -269,6 +269,58 @@ func (s *Service) loginNativeDelegates(ctx context.Context, account domain.Accou
 	adsid := strings.TrimSpace(state.ADSID)
 	region := s.resolveAccountNativeRegion(ctx, account.ID)
 	delegate, err := applenative.LoginDelegatesWithRegion(ctx, transport, s.cfg.NativeTimeout, region, headers, appleID, adsid, pet, client.Headers)
+	if errors.Is(err, applenative.ErrDelegateRejected) && applenative.DelegateUpstreamReason(err) == "server_blocking_signin" && pet != "" && adsid != "" && ctx.Err() == nil {
+		// Apple's iosbuddy/loginDelegates masks MOBILEME_TERMS_OF_SERVICE_UPDATE behind a
+		// generic localized server-problem message; probe prefpane once without NAC to
+		// disambiguate pending terms before stopping.
+		prefHeaders := headers
+		var headerSource func(context.Context) (map[string]string, error)
+		if client != nil {
+			headerSource = client.Headers
+			if fresh, hErr := client.Headers(ctx); hErr == nil && len(fresh) > 0 {
+				prefHeaders = fresh
+			}
+		}
+		attemptedOrigin := applenative.DelegateAttemptedOrigin(err)
+		prefOrigin := ""
+		allowGlobalFromCN := false
+		if attemptedOrigin != "" {
+			prefOrigin = "https://" + attemptedOrigin
+			if strings.EqualFold(strings.TrimSpace(region), "cn") && !strings.HasSuffix(attemptedOrigin, ".icloud.com.cn") {
+				allowGlobalFromCN = true
+			}
+		}
+		prefTokens, prefErr := applenative.LoginDelegatesPrefpane(ctx, applenative.DelegateV2Input{
+			HeaderSource:              headerSource,
+			Transport:                 transport,
+			Timeout:                   s.cfg.NativeTimeout,
+			Headers:                   prefHeaders,
+			Email:                     appleID,
+			AltDSID:                   adsid,
+			PET:                       pet,
+			DeviceID:                  strings.TrimSpace(lookupHeader(prefHeaders, "X-Mme-Device-Id")),
+			Region:                    region,
+			PreferredOrigin:           prefOrigin,
+			AllowGlobalFallbackFromCN: allowGlobalFromCN,
+			NACReason:                 "nac_not_requested",
+		})
+		if prefErr == nil && prefTokens.DSID != "" && prefTokens.MMEAuthToken != "" {
+			if !strings.EqualFold(strings.TrimSpace(region), "cn") || delegateTokensInChina(prefTokens) {
+				return prefTokens, nil
+			}
+		}
+		if prefErr != nil {
+			if applenative.DelegateUpstreamReason(prefErr) == "terms_required" {
+				slog.WarnContext(ctx, "apple_native_iosbuddy_server_problem_disambiguated_to_terms",
+					"account_id", account.ID,
+					"prefpane_code", applenative.DelegateDiagnosticCode(prefErr),
+					"attempted_origin", attemptedOrigin)
+				err = prefErr
+			} else {
+				return delegate, applenative.PreferDelegateError(err, prefErr)
+			}
+		}
+	}
 	if !errors.Is(err, applenative.ErrDelegateRejected) || pet == "" || adsid == "" || stopDelegateActivation(err) {
 		return delegate, err
 	}
@@ -1329,7 +1381,7 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 			out.Tokens = v1Tokens
 			out.HasTokens = true
 			return out, nil
-		} else if stopDelegateActivation(v1Err) {
+		} else if stopDelegateActivation(v1Err) && applenative.DelegateUpstreamReason(v1Err) != "server_blocking_signin" {
 			return out, v1Err
 		}
 	}

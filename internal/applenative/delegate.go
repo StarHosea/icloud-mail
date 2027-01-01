@@ -345,7 +345,8 @@ func IsAccountUnactivatedDelegateError(err error) bool {
 }
 
 func classifyDelegateErrorID(id string) string {
-	switch strings.ToUpper(strings.TrimSpace(id)) {
+	upper := strings.ToUpper(strings.TrimSpace(id))
+	switch upper {
 	case "ICLOUD_UNSUPPORTED_DEVICE", "UNSUPPORTED_DEVICE":
 		return "unsupported_device"
 	case "DEVICE_ACCOUNT_LIMIT":
@@ -358,13 +359,16 @@ func classifyDelegateErrorID(id string) string {
 		return "mail_not_activated"
 	case "ACCOUNT_LOCKED", "ACCOUNT_DISABLED":
 		return "account_locked"
-	case "TERMS_REQUIRED", "TERMS_UPDATE_NEEDED":
+	case "TERMS_REQUIRED", "TERMS_UPDATE_NEEDED", "MOBILEME_TERMS_OF_SERVICE_UPDATE":
 		return "terms_required"
 	case "INVALID_MAC_IDENTITY", "3005":
 		return "invalid_mac_identity"
 	case "WRONG_PARTITION", "WRONG_REGION":
 		return "wrong_partition"
 	default:
+		if strings.Contains(upper, "TERMS") {
+			return "terms_required"
+		}
 		return ""
 	}
 }
@@ -1385,6 +1389,7 @@ func classifyDelegateReason(raw string) string {
 		strings.Contains(lower, "伺服器問題") && strings.Contains(lower, "無法使用") && strings.Contains(lower, "登入"):
 		return "server_blocking_signin"
 	case strings.Contains(lower, "terms"),
+		strings.Contains(lower, "accept the tos"),
 		strings.Contains(lower, "agreement"),
 		strings.Contains(lower, "t&c"):
 		return "terms_required"

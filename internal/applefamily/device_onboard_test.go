@@ -635,6 +635,18 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 					Body:       io.NopCloser(strings.NewReader(body)),
 					Request:    r,
 				}, nil
+			case "/setup/prefpane/loginDelegates":
+				if completionUnavailable && completionErr == serverProblem {
+					body := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer><key>status-message</key><string>发生服务器问题，无法使用 Apple ID 登录。请稍后尝试登录。</string></dict></dict></dict></plist>`
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Request:    r,
+					}, nil
+				}
+				t.Fatalf("unexpected prefpane request: %s %s", r.Method, r.URL.String())
+				return nil, nil
 			case "/grandslam/GsService2/postdata":
 				postdataCalls.Add(1)
 				return &http.Response{
