@@ -98,7 +98,7 @@ func (s *Service) accountProxyConfigForAccount(account domain.Account) (netproxy
 	return config, true, nil
 }
 
-func (s *Service) failoverAccountProxyOnUpstream5xx(ctx context.Context, account domain.Account, channel string) bool {
+func (s *Service) failoverAccountProxyOnUpstreamFailure(ctx context.Context, account domain.Account, channel string) bool {
 	cfg, ok, err := s.accountProxyConfigForAccount(account)
 	if err != nil || !ok {
 		return false

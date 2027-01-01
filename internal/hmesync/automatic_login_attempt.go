@@ -1096,6 +1096,24 @@ func (s *Service) finishAutomaticLogin(ctx context.Context, attempt *automaticLo
 			isTransientTransport := transportFailure.StatusCode == 0 && transportFailure.Err != nil
 			isServerError := transportFailure.StatusCode >= 500
 			isWebExchangeOp := transportFailure.Op == "exchange Apple session token" || transportFailure.Op == "validate Apple session"
+			tryFailover := func() {
+				var maxDelay time.Duration
+				switch {
+				case isTransientTransport && (state.Failures == 1 || state.Failures == 2 || state.Failures == 3):
+					maxDelay = 5 * time.Second
+				case isServerError &&
+					(transportFailure.StatusCode == http.StatusServiceUnavailable ||
+						transportFailure.StatusCode == http.StatusBadGateway ||
+						transportFailure.StatusCode == http.StatusGatewayTimeout) &&
+					(state.Failures == 2 || state.Failures == 4):
+					maxDelay = 15 * time.Second
+				default:
+					return
+				}
+				if s.failoverAccountProxyOnUpstreamFailure(ctx, attempt.account, attempt.channel) {
+					delay = min(delay, maxDelay)
+				}
+			}
 			if isWebExchangeOp && (isTransientTransport || isServerError) {
 				state.LastErrorCode = "AUTO_LOGIN_WEB_EXCHANGE_UNAVAILABLE"
 				delay = max(automaticLoginTransientDelay(state.Failures), apple.RetryDelay(result))
@@ -1103,18 +1121,11 @@ func (s *Service) finishAutomaticLogin(ctx context.Context, attempt *automaticLo
 					state.Status = "needs_action"
 				} else {
 					state.Status = "retry_wait"
+					tryFailover()
 				}
 			} else if isTransientTransport || isServerError {
 				delay = max(automaticLoginTransientDelay(state.Failures), apple.RetryDelay(result))
-				if isServerError &&
-					(transportFailure.StatusCode == http.StatusServiceUnavailable ||
-						transportFailure.StatusCode == http.StatusBadGateway ||
-						transportFailure.StatusCode == http.StatusGatewayTimeout) &&
-					(state.Failures == 2 || state.Failures == 4) {
-					if s.failoverAccountProxyOnUpstream5xx(ctx, attempt.account, attempt.channel) {
-						delay = min(delay, 15*time.Second)
-					}
-				}
+				tryFailover()
 			}
 		}
 		// Protect Apple accounts from unbounded 2FA/SMS loops if verification

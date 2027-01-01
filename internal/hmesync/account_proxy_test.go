@@ -91,7 +91,7 @@ func TestStoredProxyStatesNeverInheritDefault(t *testing.T) {
 	}
 }
 
-func TestFailoverAccountProxyOnUpstream5xx(t *testing.T) {
+func TestFailoverAccountProxyOnUpstreamFailure(t *testing.T) {
 	netproxy.ResetAccountRouteOverrides()
 	defer netproxy.ResetAccountRouteOverrides()
 
@@ -118,7 +118,7 @@ func TestFailoverAccountProxyOnUpstream5xx(t *testing.T) {
 		},
 	}
 
-	if svc.failoverAccountProxyOnUpstream5xx(context.Background(), domain.Account{ID: 17}, domain.AutoLoginChannelAppleAccount) {
+	if svc.failoverAccountProxyOnUpstreamFailure(context.Background(), domain.Account{ID: 17}, domain.AutoLoginChannelAppleAccount) {
 		t.Fatal("expected false when account has no proxy configured")
 	}
 
@@ -131,11 +131,11 @@ func TestFailoverAccountProxyOnUpstream5xx(t *testing.T) {
 			EndpointCiphertext: "enc-p9",
 		},
 	}
-	if !svc.failoverAccountProxyOnUpstream5xx(context.Background(), account, domain.AutoLoginChannelAppleAccount) {
+	if !svc.failoverAccountProxyOnUpstreamFailure(context.Background(), account, domain.AutoLoginChannelAppleAccount) {
 		t.Fatal("expected failover to return true for apple_account")
 	}
 	netproxy.ClearAccountRouteOverride(17)
-	if !svc.failoverAccountProxyOnUpstream5xx(context.Background(), account, domain.AutoLoginChannelICloudWeb) {
+	if !svc.failoverAccountProxyOnUpstreamFailure(context.Background(), account, domain.AutoLoginChannelICloudWeb) {
 		t.Fatal("expected failover to return true for icloud_web")
 	}
 	if len(seen) != 2 {
