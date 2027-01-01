@@ -18,6 +18,8 @@ import (
 
 	"github.com/google/uuid"
 	"howett.net/plist"
+
+	"icloud-api/internal/domain"
 )
 
 const (
@@ -117,32 +119,33 @@ func delegateHelperUserAgent(clientInfo string, headers map[string]string, osBui
 
 // DelegateV2Input configures a macOS /setup/prefpane/loginDelegates or /setup/signin/v2/login delegate exchange.
 type DelegateV2Input struct {
-	Transport             http.RoundTripper
-	Timeout               time.Duration
-	Headers               map[string]string
-	HeaderSource          func(context.Context) (map[string]string, error)
-	Email                 string
-	AltDSID               string
-	PET                   string
-	DeviceID              string
-	UDID                  string
-	PreferredOrigin       string
-	Region                string // 权威分区(cn/global)，为空时才回退到分区头/国家码
-	Language              string
-	Timezone              string
-	TermsAccepted         bool
-	AcceptedTermsHeader   string
-	NACValidation         []byte
-	NACProductName        string
-	NACOSBuild            string
-	NACSerialNumber       string
-	NACPlatformUUID       string
-	NACReason             string
-	NACSource             string
-	RefreshHeaders        func(context.Context) (map[string]string, error)
-	RefreshNAC            func(context.Context) ([]byte, error)
-	RefreshNACAttestation func(context.Context) (*SidecarNACAttestation, error)
-	CookieJar             http.CookieJar
+	Transport                 http.RoundTripper
+	Timeout                   time.Duration
+	Headers                   map[string]string
+	HeaderSource              func(context.Context) (map[string]string, error)
+	Email                     string
+	AltDSID                   string
+	PET                       string
+	DeviceID                  string
+	UDID                      string
+	PreferredOrigin           string
+	AllowGlobalFallbackFromCN bool
+	Region                    string // 权威分区(cn/global)，为空时才回退到分区头/国家码
+	Language                  string
+	Timezone                  string
+	TermsAccepted             bool
+	AcceptedTermsHeader       string
+	NACValidation             []byte
+	NACProductName            string
+	NACOSBuild                string
+	NACSerialNumber           string
+	NACPlatformUUID           string
+	NACReason                 string
+	NACSource                 string
+	RefreshHeaders            func(context.Context) (map[string]string, error)
+	RefreshNAC                func(context.Context) ([]byte, error)
+	RefreshNACAttestation     func(context.Context) (*SidecarNACAttestation, error)
+	CookieJar                 http.CookieJar
 }
 
 var ErrDelegateRejected = errors.New("NATIVE_DELEGATE_REJECTED")
@@ -594,6 +597,9 @@ func PreferDelegateError(previous, next error) error {
 	if errors.Is(next, ErrRateLimited) || errors.Is(next, context.Canceled) || errors.Is(next, context.DeadlineExceeded) {
 		return next
 	}
+	if DelegateUpstreamReason(previous) == "setup_not_implemented" && DelegateUpstreamReason(next) != "setup_not_implemented" {
+		return next
+	}
 	prevPrio := delegateErrorPriority(previous)
 	nextPrio := delegateErrorPriority(next)
 	if prevPrio > 0 && nextPrio > 0 && DelegatePartitionMismatchHint(previous) && !DelegatePartitionMismatchHint(next) {
@@ -668,30 +674,31 @@ type delegateAttemptState struct {
 }
 
 type delegateModeSpec struct {
-	errPrefix             string
-	transport             http.RoundTripper
-	timeout               time.Duration
-	forceHTTP1            bool
-	cookieJar             http.CookieJar
-	headers               map[string]string
-	headerSource          func(context.Context) (map[string]string, error)
-	refreshHeaders        func(context.Context) (map[string]string, error)
-	email                 string
-	altDSID               string
-	pet                   string
-	region                string
-	preferredOrigin       string
-	country               string
-	nacValidation         []byte
-	nacProductName        string
-	nacOSBuild            string
-	nacSerialNumber       string
-	nacPlatformUUID       string
-	nacReason             string
-	nacSource             string
-	refreshNAC            func(context.Context) ([]byte, error)
-	refreshNACAttestation func(context.Context) (*SidecarNACAttestation, error)
-	buildRequest          func(ctx context.Context, st delegateAttemptState) (*http.Request, []byte, error)
+	errPrefix                 string
+	transport                 http.RoundTripper
+	timeout                   time.Duration
+	forceHTTP1                bool
+	cookieJar                 http.CookieJar
+	headers                   map[string]string
+	headerSource              func(context.Context) (map[string]string, error)
+	refreshHeaders            func(context.Context) (map[string]string, error)
+	email                     string
+	altDSID                   string
+	pet                       string
+	region                    string
+	preferredOrigin           string
+	allowGlobalFallbackFromCN bool
+	country                   string
+	nacValidation             []byte
+	nacProductName            string
+	nacOSBuild                string
+	nacSerialNumber           string
+	nacPlatformUUID           string
+	nacReason                 string
+	nacSource                 string
+	refreshNAC                func(context.Context) ([]byte, error)
+	refreshNACAttestation     func(context.Context) (*SidecarNACAttestation, error)
+	buildRequest              func(ctx context.Context, st delegateAttemptState) (*http.Request, []byte, error)
 }
 
 func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens, error) {
@@ -699,7 +706,7 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 		return DelegateTokens{}, &DelegateError{Code: "DELEGATE_CREDENTIALS_MISSING"}
 	}
 	preferChina := preferChinaSetup(spec.region, spec.headers)
-	origins := delegateSetupOrigins(preferChina, spec.preferredOrigin)
+	origins := delegateSetupOrigins(preferChina, spec.preferredOrigin, spec.allowGlobalFallbackFromCN)
 
 	rt := spec.transport
 	if spec.forceHTTP1 {
@@ -722,10 +729,12 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 	alignPlatformUUID := activePlatformUUID != ""
 
 	var lastErr error
+	allowGlobalFallback := spec.allowGlobalFallbackFromCN
+	fellBackFromCNNotImplemented := spec.allowGlobalFallbackFromCN
 	tried := map[string]bool{}
 	for idx := 0; idx < len(origins) && len(tried) < 3; idx++ {
 		origin := origins[idx]
-		if tried[origin] || !nativeSetupOriginAllowed(spec.region, origin) {
+		if tried[origin] || (!nativeSetupOriginAllowed(spec.region, origin) && !allowGlobalFallback) {
 			continue
 		}
 		tried[origin] = true
@@ -834,7 +843,7 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 			}
 			body = decoded
 		}
-		if statusCode/100 == 5 {
+		if statusCode/100 == 5 && !(china && statusCode == http.StatusNotImplemented) {
 			clear(body)
 			lastErr = PreferDelegateError(lastErr, fmt.Errorf("%w: %s_http_%d_%s", ErrUpstreamService, spec.errPrefix, statusCode, origin))
 			continue
@@ -859,7 +868,8 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 				de.UpstreamReason = classifyDelegateReason(upMsg)
 			}
 			// A plain 401 alone does not identify an unsupported setup endpoint.
-			if china && code == "DELEGATE_HTTP_401" && de.UpstreamReason == "" && strings.EqualFold(upMsg, "Not Implemented") {
+			cnNotImplemented := isChinaSetupNotImplemented(china, statusCode, upMsg)
+			if cnNotImplemented && de.UpstreamReason == "" {
 				de.UpstreamReason = "setup_not_implemented"
 			}
 			if de.UpstreamReason == "" && DelegatePartitionMismatchHint(de) {
@@ -867,6 +877,15 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 			}
 			curErr := AttachDelegateNACDiagnostics(de, len(activeNAC) > 0, spec.nacReason, activeSource)
 			lastErr = PreferDelegateError(lastErr, curErr)
+			if cnNotImplemented {
+				allowGlobalFallback = true
+				fellBackFromCNNotImplemented = true
+				if idx+1 < len(origins) {
+					slog.InfoContext(ctx, "apple_native_delegate_cn_not_implemented_fallback",
+						"attempted_origin", sanitizeAttemptedOrigin(origin), "stage", spec.errPrefix, "upstream_status", statusCode)
+					continue
+				}
+			}
 			if shouldRetryDelegateCrossPartition(idx, len(origins), statusCode, hasRedirect, preferChina, china, needNAC, curErr) {
 				continue
 			}
@@ -899,7 +918,12 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 			}
 			return DelegateTokens{}, dErr
 		}
-		recordDelegatePartition(&result, china, respHeader.Get("X-Apple-I-Country"), spec.country)
+		effectiveChina := china
+		if !effectiveChina && (delegateHasChinaServiceURL(result.ServiceDataURLs) ||
+			(fellBackFromCNNotImplemented && domain.NormalizeAuthoritativeRegion(spec.region) == "cn" && !delegateHasPartitionedGlobalURL(result.ServiceDataURLs))) {
+			effectiveChina = true
+		}
+		recordDelegatePartition(&result, effectiveChina, respHeader.Get("X-Apple-I-Country"), spec.country)
 		return result, nil
 	}
 	if lastErr != nil {
@@ -989,6 +1013,9 @@ func LoginDelegatesWithRegion(ctx context.Context, transport http.RoundTripper, 
 				req.Header.Del("X-Apple-Requested-Partition")
 				// 全球分区保留账号真实国家码（含 CN/CHN 注册国）。
 				normCountry := normalizeDelegateCountry(country)
+				if normCountry == "" && domain.NormalizeAuthoritativeRegion(region) == "cn" {
+					normCountry = "CN"
+				}
 				if isISO2Country(normCountry) {
 					req.Header.Set("X-MMe-Country", normCountry)
 				}
@@ -1014,7 +1041,15 @@ func LoginDelegatesWithRegion(ctx context.Context, transport http.RoundTripper, 
 	})
 }
 
-func delegateSetupOrigins(preferChina bool, preferredOrigin string) []string {
+func isChinaSetupNotImplemented(china bool, statusCode int, upMsg string) bool {
+	if !china {
+		return false
+	}
+	return statusCode == http.StatusNotImplemented ||
+		(statusCode == http.StatusUnauthorized && strings.EqualFold(strings.TrimSpace(upMsg), "Not Implemented"))
+}
+
+func delegateSetupOrigins(preferChina bool, preferredOrigin string, allowGlobalFallback bool) []string {
 	origins := []string{"https://setup.icloud.com", "https://setup.icloud.com.cn"}
 	if preferChina {
 		origins = []string{"https://setup.icloud.com.cn", "https://setup.icloud.com"}
@@ -1023,7 +1058,7 @@ func delegateSetupOrigins(preferChina bool, preferredOrigin string) []string {
 		if strings.HasSuffix(pref, ".icloud.com.cn") {
 			return []string{"https://setup.icloud.com.cn", "https://setup.icloud.com"}
 		}
-		if !preferChina {
+		if !preferChina || allowGlobalFallback {
 			return []string{"https://setup.icloud.com", "https://setup.icloud.com.cn"}
 		}
 	}
@@ -1095,30 +1130,31 @@ func applyMacDelegateCommonHeaders(req *http.Request, input DelegateV2Input, st 
 
 func newMacDelegateModeSpec(errPrefix string, input DelegateV2Input, buildRequest func(context.Context, delegateAttemptState) (*http.Request, []byte, error)) delegateModeSpec {
 	return delegateModeSpec{
-		errPrefix:             errPrefix,
-		transport:             input.Transport,
-		timeout:               input.Timeout,
-		forceHTTP1:            true,
-		cookieJar:             input.CookieJar,
-		headers:               input.Headers,
-		headerSource:          input.HeaderSource,
-		refreshHeaders:        input.RefreshHeaders,
-		email:                 strings.TrimSpace(input.Email),
-		altDSID:               strings.TrimSpace(input.AltDSID),
-		pet:                   strings.TrimSpace(input.PET),
-		region:                input.Region,
-		preferredOrigin:       input.PreferredOrigin,
-		country:               lookupFamilyHeader(input.Headers, "X-Apple-I-Country"),
-		nacValidation:         input.NACValidation,
-		nacProductName:        input.NACProductName,
-		nacOSBuild:            input.NACOSBuild,
-		nacSerialNumber:       input.NACSerialNumber,
-		nacPlatformUUID:       input.NACPlatformUUID,
-		nacReason:             input.NACReason,
-		nacSource:             input.NACSource,
-		refreshNAC:            input.RefreshNAC,
-		refreshNACAttestation: input.RefreshNACAttestation,
-		buildRequest:          buildRequest,
+		errPrefix:                 errPrefix,
+		transport:                 input.Transport,
+		timeout:                   input.Timeout,
+		forceHTTP1:                true,
+		cookieJar:                 input.CookieJar,
+		headers:                   input.Headers,
+		headerSource:              input.HeaderSource,
+		refreshHeaders:            input.RefreshHeaders,
+		email:                     strings.TrimSpace(input.Email),
+		altDSID:                   strings.TrimSpace(input.AltDSID),
+		pet:                       strings.TrimSpace(input.PET),
+		region:                    input.Region,
+		preferredOrigin:           input.PreferredOrigin,
+		allowGlobalFallbackFromCN: input.AllowGlobalFallbackFromCN,
+		country:                   lookupFamilyHeader(input.Headers, "X-Apple-I-Country"),
+		nacValidation:             input.NACValidation,
+		nacProductName:            input.NACProductName,
+		nacOSBuild:                input.NACOSBuild,
+		nacSerialNumber:           input.NACSerialNumber,
+		nacPlatformUUID:           input.NACPlatformUUID,
+		nacReason:                 input.NACReason,
+		nacSource:                 input.NACSource,
+		refreshNAC:                input.RefreshNAC,
+		refreshNACAttestation:     input.RefreshNACAttestation,
+		buildRequest:              buildRequest,
 	}
 }
 
@@ -1557,6 +1593,30 @@ func normalizeDelegateCountry(raw string) string {
 		return "CN"
 	}
 	return code
+}
+
+func delegateHasChinaServiceURL(urls map[string]string) bool {
+	for _, raw := range urls {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if strings.Contains(lower, ".icloud.com.cn") || strings.HasSuffix(lower, "//icloud.com.cn") {
+			return true
+		}
+	}
+	return false
+}
+
+func delegateHasPartitionedGlobalURL(urls map[string]string) bool {
+	for _, raw := range urls {
+		u, ok := allowedAppleURL(raw, "icloud.com", "icloud.com.cn")
+		if !ok || u == nil {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		if strings.HasSuffix(host, ".icloud.com") && host != "setup.icloud.com" {
+			return true
+		}
+	}
+	return false
 }
 
 // recordDelegatePartition 把“实际命中的 setup 分区”与“账号国家码”解耦写入会话：

@@ -62,20 +62,21 @@ type NativeAccountTermsInput struct {
 // NativeAccountTermsPlan captures the parsed hidden form fields, JS configuration,
 // setup origin, and cookie jar produced by /setup/update_account_ui.
 type NativeAccountTermsPlan struct {
-	Origin             string
-	AppleID            string
-	AuthHeader         string
-	SetupToken         string
-	TOSVersion         string
-	AMSTOSVersion      string
-	CountryCode        string
-	MacOSTOSVersion    string
-	WarrantyTOSVersion string
-	CertQualify        string
-	CertID             string
-	ParentalConsentVer string
-	NASQualify         string
-	CookieJar          http.CookieJar
+	Origin                       string
+	AppleID                      string
+	AuthHeader                   string
+	SetupToken                   string
+	TOSVersion                   string
+	AMSTOSVersion                string
+	CountryCode                  string
+	MacOSTOSVersion              string
+	WarrantyTOSVersion           string
+	CertQualify                  string
+	CertID                       string
+	ParentalConsentVer           string
+	NASQualify                   string
+	CookieJar                    http.CookieJar
+	FallbackFromCNNotImplemented bool
 }
 
 // NativeAccountTermsResult describes the accepted terms confirmation.
@@ -416,11 +417,12 @@ func PrepareNativeAccountTerms(ctx context.Context, input NativeAccountTermsInpu
 
 	origins := nativeTermsOrigins(input.Region, input.Headers)
 	tried := make(map[string]bool, 4)
+	allowGlobalFallback := false
 	var lastErr error
 
 	for idx := 0; idx < len(origins) && len(tried) < 4; idx++ {
 		origin := origins[idx]
-		if tried[origin] || !nativeSetupOriginAllowed(input.Region, origin) {
+		if tried[origin] || (!nativeSetupOriginAllowed(input.Region, origin) && !allowGlobalFallback) {
 			continue
 		}
 		tried[origin] = true
@@ -482,18 +484,31 @@ func PrepareNativeAccountTerms(ctx context.Context, input NativeAccountTermsInpu
 				}
 			}
 		}
-		if statusCode/100 == 5 {
+		if statusCode/100 == 5 && !(china && statusCode == http.StatusNotImplemented) {
 			clear(body)
 			lastErr = fmt.Errorf("%w: prepare_http_%d", ErrUpstreamService, statusCode)
 			continue
 		}
 		if statusCode != http.StatusOK {
+			upMsg := extractDelegateBodyMessage(body)
+			cnNotImplemented := isChinaSetupNotImplemented(china, statusCode, upMsg)
 			probeErr := &DelegateError{
-				Code:   delegateFailureCodeWithHeader(statusCode, respHeader, body),
-				Detail: summarizeDelegateBodyDetail(statusCode, body),
+				Code:            delegateFailureCodeWithHeader(statusCode, respHeader, body),
+				Detail:          summarizeDelegateBodyDetail(statusCode, body),
+				UpstreamMessage: upMsg,
+				AttemptedOrigin: sanitizeAttemptedOrigin(origin),
+			}
+			if cnNotImplemented {
+				probeErr.UpstreamReason = "setup_not_implemented"
 			}
 			clear(body)
 			lastErr = fmt.Errorf("%w: prepare_http_%d", ErrNativeTermsPrepareFailed, statusCode)
+			if cnNotImplemented {
+				allowGlobalFallback = true
+				if idx+1 < len(origins) {
+					continue
+				}
+			}
 			if isTerminalNonPartitionDelegateError(probeErr) {
 				return nil, lastErr
 			}
@@ -513,9 +528,14 @@ func PrepareNativeAccountTerms(ctx context.Context, input NativeAccountTermsInpu
 			if errors.Is(parseErr, ErrNativeTermsMismatch) {
 				return nil, parseErr
 			}
-			return &NativeAccountTermsPlan{Origin: origin, CookieJar: jar}, parseErr
+			return &NativeAccountTermsPlan{
+				Origin:                       origin,
+				CookieJar:                    jar,
+				FallbackFromCNNotImplemented: allowGlobalFallback && !china,
+			}, parseErr
 		}
 		plan.CookieJar = jar
+		plan.FallbackFromCNNotImplemented = allowGlobalFallback && !china
 		return plan, nil
 	}
 
@@ -539,7 +559,7 @@ func AcceptNativeAccountTerms(ctx context.Context, plan *NativeAccountTermsPlan,
 		return NativeAccountTermsResult{}, fmt.Errorf("%w: missing_apple_id", ErrNativeTermsAcceptFailed)
 	}
 	origin := nativeOriginFromEndpoint(plan.Origin)
-	if origin == "" || !nativeSetupOriginAllowed(input.Region, origin) {
+	if origin == "" || (!nativeSetupOriginAllowed(input.Region, origin) && !(plan.FallbackFromCNNotImplemented && origin == "https://setup.icloud.com")) {
 		return NativeAccountTermsResult{}, fmt.Errorf("%w: invalid_origin", ErrNativeTermsAcceptFailed)
 	}
 

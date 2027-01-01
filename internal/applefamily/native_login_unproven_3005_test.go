@@ -754,26 +754,77 @@ func TestNativeRecoveryLoginDelegatesTermsBridgeFallback(t *testing.T) {
 	})
 }
 
-func TestCNSetupNotImplementedStopsLoginWithoutTerms(t *testing.T) {
-	svc, repo, _ := newTestDeviceService(t, nil)
-	svc.repo = &finishTestRepo{fakeDeviceRepo: repo, sessions: map[int64]domain.NativeSession{}}
-	account := domain.Account{ID: 17, Email: "user@example.com", AppleLoginID: "user@example.com"}
-	repo.accounts[account.ID] = account
-	bridge := &nativeFinishTestBridge{}
-	svc.forwarding = bridge
-	calls := 0
-	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		calls++
-		if r.URL.Host != "setup.icloud.com.cn" || r.URL.Path != "/setup/iosbuddy/loginDelegates" {
-			t.Fatalf("unexpected setup request: %s", r.URL)
+func TestCNSetupNotImplementedFallsBackWithoutWebTerms(t *testing.T) {
+	t.Run("fallback_succeeds_and_keeps_cn_region", func(t *testing.T) {
+		svc, repo, cipher := newTestDeviceService(t, nil)
+		svc.repo = &finishTestRepo{fakeDeviceRepo: repo, sessions: map[int64]domain.NativeSession{}}
+		account := domain.Account{ID: 17, Email: "user@icloud.com", AppleLoginID: "user@example.com"}
+		repo.accounts[account.ID] = account
+		bridge := &nativeFinishTestBridge{}
+		svc.forwarding = bridge
+		var hosts []string
+		okPlist := `<plist version="1.0"><dict><key>dsid</key><string>12345</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>tok-cn-ok</string></dict></dict></dict></dict></dict></plist>`
+		tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hosts = append(hosts, r.URL.Host)
+			if r.URL.Path != "/setup/iosbuddy/loginDelegates" {
+				t.Fatalf("unexpected setup request: %s", r.URL)
+			}
+			if r.URL.Host == "setup.icloud.com.cn" {
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("Not Implemented\n")), Request: r}, nil
+			}
+			if r.URL.Host != "setup.icloud.com" {
+				t.Fatalf("unexpected host: %s", r.URL.Host)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(okPlist)), Request: r}, nil
+		})
+		ch := newFinishTestChallenge(t, svc, account, "cn", tr)
+		res, err := svc.finishNativeLogin(t.Context(), ch)
+		pre, _, mail := bridge.snapshotCounts()
+		if err != nil || res.Status != "authenticated" || len(hosts) != 2 || hosts[0] != "setup.icloud.com.cn" || hosts[1] != "setup.icloud.com" || pre != 0 || mail != 0 {
+			t.Fatalf("status=%q err=%v hosts=%v web=%d mail=%d", res.Status, err, hosts, pre, mail)
 		}
-		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("Not Implemented\n")), Request: r}, nil
+		sess, err := svc.repo.GetNativeSession(t.Context(), account.ID)
+		if err != nil {
+			t.Fatalf("GetNativeSession: %v", err)
+		}
+		sec, err := cipher.DecryptNativeSession(account.ID, sess.SessionCiphertext, account.AppleLoginID)
+		if err != nil {
+			t.Fatalf("DecryptNativeSession: %v", err)
+		}
+		if got := sec.AuthoritativeRegion(); got != "cn" {
+			t.Fatalf("AuthoritativeRegion=%q want cn (urls=%+v)", got, sec.ServiceDataURLs)
+		}
 	})
-	ch := newFinishTestChallenge(t, svc, account, "cn", tr)
-	res, err := svc.finishNativeLogin(t.Context(), ch)
-	pre, _, mail := bridge.snapshotCounts()
-	if res.Status == "authenticated" || applenative.DelegateDiagnosticCode(err) != "DELEGATE_HTTP_401" ||
-		applenative.DelegateUpstreamReason(err) != "setup_not_implemented" || calls != 1 || pre != 0 || mail != 0 {
-		t.Fatalf("status=%q err=%v delegate=%d web=%d mail=%d", res.Status, err, calls, pre, mail)
-	}
+
+	t.Run("fallback_terminal_error_surfaces_without_web_terms", func(t *testing.T) {
+		svc, repo, _ := newTestDeviceService(t, nil)
+		svc.repo = &finishTestRepo{fakeDeviceRepo: repo, sessions: map[int64]domain.NativeSession{}}
+		account := domain.Account{ID: 18, Email: "user2@example.com", AppleLoginID: "user2@example.com"}
+		repo.accounts[account.ID] = account
+		bridge := &nativeFinishTestBridge{}
+		svc.forwarding = bridge
+		var hosts []string
+		serverProblemPlist := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer><key>status-message</key><string>发生服务器问题，无法使用 Apple ID 登录。请稍后尝试登录。</string></dict></dict></dict></plist>`
+		tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hosts = append(hosts, r.URL.Host)
+			if r.URL.Path != "/setup/iosbuddy/loginDelegates" {
+				t.Fatalf("unexpected setup request: %s", r.URL)
+			}
+			if r.URL.Host == "setup.icloud.com.cn" {
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("Not Implemented\n")), Request: r}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(serverProblemPlist)), Request: r}, nil
+		})
+		ch := newFinishTestChallenge(t, svc, account, "cn", tr)
+		res, err := svc.finishNativeLogin(t.Context(), ch)
+		pre, _, mail := bridge.snapshotCounts()
+		if res.Status == "authenticated" ||
+			applenative.DelegateUpstreamReason(err) != "server_blocking_signin" ||
+			applenative.DelegateAttemptedOrigin(err) != "setup.icloud.com" ||
+			len(hosts) != 2 || hosts[0] != "setup.icloud.com.cn" || hosts[1] != "setup.icloud.com" ||
+			pre != 0 || mail != 0 {
+			t.Fatalf("status=%q err=%v reason=%q origin=%q hosts=%v web=%d mail=%d",
+				res.Status, err, applenative.DelegateUpstreamReason(err), applenative.DelegateAttemptedOrigin(err), hosts, pre, mail)
+		}
+	})
 }

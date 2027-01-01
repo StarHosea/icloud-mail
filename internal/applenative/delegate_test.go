@@ -764,3 +764,247 @@ func TestExplicitCNSetupStaysInMainlandPartition(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitCNSetupFallsBackToGlobalOnNotImplemented(t *testing.T) {
+	cnURLsPlist := `<plist version="1.0"><dict><key>dsid</key><string>12345</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>tok-cn-fb</string></dict><key>com.apple.Dataclass.Quota</key><dict><key>storageInfoURL</key><string>https://p68-quota.icloud.com.cn/quotaservice/external/ios/$dsid$/storageUsageInfo</string></dict></dict></dict></dict></dict></plist>`
+	minimalOKPlist := `<plist version="1.0"><dict><key>dsid</key><string>12345</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>tok-min</string></dict><key>com.apple.Dataclass.Account</key><dict><key>accountSettingsURL</key><string>https://setup.icloud.com/setup/get_account_settings</string></dict></dict></dict></dict></dict></plist>`
+	globalURLsPlist := `<plist version="1.0"><dict><key>dsid</key><string>12345</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>tok-global</string></dict><key>com.apple.Dataclass.Quota</key><dict><key>storageInfoURL</key><string>https://p10-quota.icloud.com/quotaservice/external/ios/$dsid$/storageUsageInfo</string></dict></dict></dict></dict></dict></plist>`
+
+	t.Run("login_delegates_fallback_status_and_region", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			cnStatus    int
+			cnBody      string
+			globalBody  string
+			wantRegion  string
+			wantCountry string
+		}{
+			{"401_not_implemented_cn_urls", http.StatusUnauthorized, "Not Implemented\n", cnURLsPlist, "cn", "CN"},
+			{"501_minimal_response_keeps_cn", http.StatusNotImplemented, "", minimalOKPlist, "cn", "CN"},
+			{"401_not_implemented_global_urls_flip_global", http.StatusUnauthorized, "Not Implemented", globalURLsPlist, "global", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var hosts []string
+				tr := nacDelegateTransport(func(r *http.Request) (*http.Response, error) {
+					hosts = append(hosts, r.URL.Host)
+					if r.URL.Host == "setup.icloud.com.cn" {
+						return &http.Response{
+							StatusCode: tc.cnStatus,
+							Header:     http.Header{},
+							Body:       io.NopCloser(strings.NewReader(tc.cnBody)),
+							Request:    r,
+						}, nil
+					}
+					if r.URL.Host != "setup.icloud.com" {
+						t.Fatalf("unexpected host: %s", r.URL.Host)
+					}
+					if got := r.Header.Get("X-Apple-Requested-Partition"); got != "" {
+						t.Fatalf("fallback request to setup.icloud.com must omit X-Apple-Requested-Partition, got %q", got)
+					}
+					if got := r.Header.Get("X-MMe-Country"); got != "CN" {
+						t.Fatalf("fallback request X-MMe-Country=%q want CN", got)
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader(tc.globalBody)),
+						Request:    r,
+					}, nil
+				})
+				tokens, err := LoginDelegatesWithRegion(t.Context(), tr, 0, "cn", nil, "user@example.com", "1", "pet")
+				if err != nil {
+					t.Fatalf("expected fallback success, got %v", err)
+				}
+				if len(hosts) != 2 || hosts[0] != "setup.icloud.com.cn" || hosts[1] != "setup.icloud.com" {
+					t.Fatalf("hosts=%v want [setup.icloud.com.cn setup.icloud.com]", hosts)
+				}
+				if tokens.ServiceDataURLs["nativeSetupRegion"] != tc.wantRegion || tokens.ServiceDataURLs["nativeCountry"] != tc.wantCountry {
+					t.Fatalf("partition=%q country=%q want %q/%q", tokens.ServiceDataURLs["nativeSetupRegion"], tokens.ServiceDataURLs["nativeCountry"], tc.wantRegion, tc.wantCountry)
+				}
+			})
+		}
+	})
+
+	t.Run("fallback_error_beats_setup_not_implemented", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			globalStatus int
+			wantCode     string
+			wantErrSub   string
+		}{
+			{"plain_401", http.StatusUnauthorized, "DELEGATE_HTTP_401", ""},
+			{"service_503", http.StatusServiceUnavailable, "", "503"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var hosts []string
+				tr := nacDelegateTransport(func(r *http.Request) (*http.Response, error) {
+					hosts = append(hosts, r.URL.Host)
+					if r.URL.Host == "setup.icloud.com.cn" {
+						return &http.Response{
+							StatusCode: http.StatusUnauthorized,
+							Header:     http.Header{},
+							Body:       io.NopCloser(strings.NewReader("Not Implemented\n")),
+							Request:    r,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: tc.globalStatus,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader("")),
+						Request:    r,
+					}, nil
+				})
+				_, err := LoginDelegatesWithRegion(t.Context(), tr, 0, "cn", nil, "user@example.com", "1", "pet")
+				if err == nil {
+					t.Fatal("expected error from global fallback")
+				}
+				if len(hosts) != 2 || hosts[0] != "setup.icloud.com.cn" || hosts[1] != "setup.icloud.com" {
+					t.Fatalf("hosts=%v want [setup.icloud.com.cn setup.icloud.com]", hosts)
+				}
+				if DelegateUpstreamReason(err) == "setup_not_implemented" {
+					t.Fatalf("Hop 0 setup_not_implemented masked fallback error: %v", err)
+				}
+				if tc.wantCode != "" && (DelegateDiagnosticCode(err) != tc.wantCode || DelegateAttemptedOrigin(err) != "setup.icloud.com") {
+					t.Fatalf("err=%v code=%q origin=%q", err, DelegateDiagnosticCode(err), DelegateAttemptedOrigin(err))
+				}
+				if tc.wantErrSub != "" && !strings.Contains(err.Error(), tc.wantErrSub) {
+					t.Fatalf("err=%v missing %q", err, tc.wantErrSub)
+				}
+			})
+		}
+	})
+
+	t.Run("terms_prepare_and_accept_fallback_on_not_implemented", func(t *testing.T) {
+		var prepHosts []string
+		var acceptHosts []string
+		termsHTML := `<html><form><input name="setuptoken_field" value="tok-1"><input name="tosversion_field" value="1"></form></html>`
+		tr := nacDelegateTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == nativeUpdateAccountUIPath {
+				prepHosts = append(prepHosts, r.URL.Host)
+				if r.URL.Host == "setup.icloud.com.cn" {
+					return &http.Response{
+						StatusCode: http.StatusUnauthorized,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader("Not Implemented\n")),
+						Request:    r,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/html"}},
+					Body:       io.NopCloser(strings.NewReader(termsHTML)),
+					Request:    r,
+				}, nil
+			}
+			acceptHosts = append(acceptHosts, r.URL.Host)
+			return &http.Response{
+				StatusCode: http.StatusNoContent,
+				Header:     http.Header{"X-Apple-I-Accepted-Terms": {"1"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    r,
+			}, nil
+		})
+		in := NativeAccountTermsInput{
+			Transport: tr,
+			Region:    "cn",
+			AppleID:   "user@example.com",
+			ADSID:     "1",
+			PET:       "pet",
+		}
+		plan, err := PrepareNativeAccountTerms(t.Context(), in)
+		if err != nil {
+			t.Fatalf("PrepareNativeAccountTerms fallback failed: %v", err)
+		}
+		if !plan.FallbackFromCNNotImplemented || plan.Origin != "https://setup.icloud.com" {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+		if len(prepHosts) != 2 || prepHosts[0] != "setup.icloud.com.cn" || prepHosts[1] != "setup.icloud.com" {
+			t.Fatalf("prepHosts=%v want [setup.icloud.com.cn setup.icloud.com]", prepHosts)
+		}
+		res, err := AcceptNativeAccountTerms(t.Context(), plan, in)
+		if err != nil || !res.Success {
+			t.Fatalf("AcceptNativeAccountTerms fallback failed: res=%+v err=%v", res, err)
+		}
+		if len(acceptHosts) != 1 || acceptHosts[0] != "setup.icloud.com" {
+			t.Fatalf("acceptHosts=%v want [setup.icloud.com]", acceptHosts)
+		}
+	})
+
+	t.Run("mac_delegates_fallback_and_direct_preferred_global", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			fn   func(context.Context, DelegateV2Input) (DelegateTokens, error)
+		}{
+			{"v2", LoginDelegatesV2},
+			{"prefpane", LoginDelegatesPrefpane},
+		} {
+			t.Run(tc.name+"_fallback", func(t *testing.T) {
+				var hosts []string
+				tr := nacDelegateTransport(func(r *http.Request) (*http.Response, error) {
+					hosts = append(hosts, r.URL.Host)
+					if r.URL.Host == "setup.icloud.com.cn" {
+						return &http.Response{
+							StatusCode: http.StatusUnauthorized,
+							Header:     http.Header{},
+							Body:       io.NopCloser(strings.NewReader("Not Implemented\n")),
+							Request:    r,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader(minimalOKPlist)),
+						Request:    r,
+					}, nil
+				})
+				toks, err := tc.fn(t.Context(), DelegateV2Input{
+					Transport: tr,
+					Region:    "cn",
+					Email:     "user@example.com",
+					AltDSID:   "1",
+					PET:       "pet",
+				})
+				if err != nil {
+					t.Fatalf("%s fallback failed: %v", tc.name, err)
+				}
+				if len(hosts) != 2 || hosts[0] != "setup.icloud.com.cn" || hosts[1] != "setup.icloud.com" {
+					t.Fatalf("hosts=%v want [setup.icloud.com.cn setup.icloud.com]", hosts)
+				}
+				if toks.ServiceDataURLs["nativeSetupRegion"] != "cn" {
+					t.Fatalf("nativeSetupRegion=%q want cn", toks.ServiceDataURLs["nativeSetupRegion"])
+				}
+			})
+
+			t.Run(tc.name+"_direct_preferred_global", func(t *testing.T) {
+				var hosts []string
+				tr := nacDelegateTransport(func(r *http.Request) (*http.Response, error) {
+					hosts = append(hosts, r.URL.Host)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader(minimalOKPlist)),
+						Request:    r,
+					}, nil
+				})
+				toks, err := tc.fn(t.Context(), DelegateV2Input{
+					Transport:                 tr,
+					Region:                    "cn",
+					PreferredOrigin:           "https://setup.icloud.com",
+					AllowGlobalFallbackFromCN: true,
+					Email:                     "user@example.com",
+					AltDSID:                   "1",
+					PET:                       "pet",
+				})
+				if err != nil {
+					t.Fatalf("%s direct preferred global failed: %v", tc.name, err)
+				}
+				if len(hosts) != 1 || hosts[0] != "setup.icloud.com" {
+					t.Fatalf("hosts=%v want [setup.icloud.com]", hosts)
+				}
+				if toks.ServiceDataURLs["nativeSetupRegion"] != "cn" {
+					t.Fatalf("nativeSetupRegion=%q want cn", toks.ServiceDataURLs["nativeSetupRegion"])
+				}
+			})
+		}
+	})
+}

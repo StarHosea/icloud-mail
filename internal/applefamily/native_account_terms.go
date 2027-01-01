@@ -1186,6 +1186,7 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 
 	var termsErr error
 	var preferredOrigin string
+	var allowGlobalFallbackFromCN bool
 	var acceptedTermsHdr string
 	var planJar http.CookieJar
 	var termsNACConsumed bool
@@ -1193,6 +1194,9 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 	if plan != nil {
 		if strings.TrimSpace(plan.Origin) != "" {
 			preferredOrigin = plan.Origin
+		}
+		if plan.FallbackFromCNNotImplemented {
+			allowGlobalFallbackFromCN = true
 		}
 		if plan.CookieJar != nil {
 			planJar = plan.CookieJar
@@ -1382,27 +1386,28 @@ func (s *Service) acceptNativeTermsAndActivateDelegates(ctx context.Context, inp
 		return att.Validation, nil
 	}
 	delegateInput := applenative.DelegateV2Input{
-		HeaderSource:          input.RefreshHeaders,
-		Transport:             input.Transport,
-		Timeout:               s.cfg.NativeTimeout,
-		Headers:               activeHeaders,
-		Email:                 appleID,
-		AltDSID:               adsid,
-		PET:                   pet,
-		DeviceID:              alignedDeviceID,
-		PreferredOrigin:       preferredOrigin,
-		Region:                strings.TrimSpace(input.Region),
-		TermsAccepted:         out.TermsAccepted,
-		AcceptedTermsHeader:   acceptedTermsHdr,
-		NACValidation:         v2NACValidation,
-		NACProductName:        v2NACModel,
-		NACOSBuild:            v2NACOSBuild,
-		NACSerialNumber:       v2NACSerial,
-		NACPlatformUUID:       v2NACPlatformUUID,
-		NACReason:             nacReason,
-		RefreshNAC:            refreshNAC,
-		RefreshNACAttestation: refreshNACAttestation,
-		CookieJar:             planJar,
+		HeaderSource:              input.RefreshHeaders,
+		Transport:                 input.Transport,
+		Timeout:                   s.cfg.NativeTimeout,
+		Headers:                   activeHeaders,
+		Email:                     appleID,
+		AltDSID:                   adsid,
+		PET:                       pet,
+		DeviceID:                  alignedDeviceID,
+		PreferredOrigin:           preferredOrigin,
+		AllowGlobalFallbackFromCN: allowGlobalFallbackFromCN,
+		Region:                    strings.TrimSpace(input.Region),
+		TermsAccepted:             out.TermsAccepted,
+		AcceptedTermsHeader:       acceptedTermsHdr,
+		NACValidation:             v2NACValidation,
+		NACProductName:            v2NACModel,
+		NACOSBuild:                v2NACOSBuild,
+		NACSerialNumber:           v2NACSerial,
+		NACPlatformUUID:           v2NACPlatformUUID,
+		NACReason:                 nacReason,
+		RefreshNAC:                refreshNAC,
+		RefreshNACAttestation:     refreshNACAttestation,
+		CookieJar:                 planJar,
 	}
 	if v2NAC != nil {
 		delegateInput.NACSource = v2NAC.HardwareSource
