@@ -455,6 +455,15 @@ func TestPreferDelegateErrorPreservesUnprovenNACReason(t *testing.T) {
 	if !errors.As(kept, &de) || de.NACReason != "nac_hardware_enc_unavailable" {
 		t.Fatalf("expected existing NACReason to be kept, got %+v", de)
 	}
+	// nac_not_requested is a placeholder and must yield to a concrete sidecar reason.
+	notReqErr := AttachDelegateNACDiagnostics(&DelegateError{
+		Code:           "DELEGATE_HTTP_400_ICLOUD_INVALID_DEVICE_TOKEN",
+		UpstreamReason: "invalid_mac_identity",
+	}, false, "nac_not_requested", "")
+	replaced := PreferDelegateError(notReqErr, actErr)
+	if !errors.As(replaced, &de) || de.NACReason != "nac_hardware_enc_unavailable" {
+		t.Fatalf("expected nac_not_requested to yield to concrete NACReason, got %+v", de)
+	}
 }
 
 func TestDelegateServerProblemIsNotActivation(t *testing.T) {

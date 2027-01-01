@@ -629,8 +629,8 @@ func PreferDelegateError(previous, next error) error {
 			}
 			_, prevNACReason, _ := DelegateNACDiagnostics(previous)
 			_, nextNACReason, _ := DelegateNACDiagnostics(next)
-			prevSpecificNAC := prevNACReason != "" && prevNACReason != "nac_unavailable"
-			nextSpecificNAC := nextNACReason != "" && nextNACReason != "nac_unavailable"
+			prevSpecificNAC := prevNACReason != "" && prevNACReason != "nac_unavailable" && prevNACReason != "nac_not_requested"
+			nextSpecificNAC := nextNACReason != "" && nextNACReason != "nac_unavailable" && nextNACReason != "nac_not_requested"
 			if prevUnproven && nextUnproven {
 				if !prevSpecificNAC && nextSpecificNAC {
 					return next
