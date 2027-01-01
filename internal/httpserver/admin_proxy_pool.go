@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -166,10 +167,59 @@ func (s *Server) verifyPoolSpareForTarget(ctx context.Context, id int64, targetA
 	return raw, true
 }
 
+func poolAppleHTTPSReachable(ctx context.Context, proxy netproxy.Config, urls ...string) bool {
+	rt, err := proxy.ForProbe().AppleHTTPTransport()
+	if err != nil {
+		return false
+	}
+	defer func() {
+		if closer, ok := rt.(interface{ CloseIdleConnections() }); ok {
+			closer.CloseIdleConnections()
+		}
+	}()
+	client := &http.Client{
+		Transport: rt,
+		Timeout:   7 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	for _, u := range urls {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if reqErr != nil {
+			return false
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15")
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			return false
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if resp.StatusCode <= 0 || resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return false
+		}
+	}
+	return true
+}
+
 func poolTargetReachable(ctx context.Context, proxy netproxy.Config, targetAddress string) bool {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(targetAddress))
 	if err != nil || host == "" || strings.EqualFold(host, "www.icloud.com") {
 		return true
+	}
+	if port == "443" {
+		switch {
+		case strings.EqualFold(host, "account.apple.com") || strings.EqualFold(host, "appleid.apple.com"):
+			return poolAppleHTTPSReachable(ctx, proxy,
+				"https://account.apple.com/account/manage/section/privacy",
+				"https://appleid.apple.com/account/manage/gs/ws/token",
+				"https://idmsa.apple.com/appleauth/auth",
+			)
+		case strings.EqualFold(host, "idmsa.apple.com"):
+			return poolAppleHTTPSReachable(ctx, proxy, "https://idmsa.apple.com/appleauth/auth")
+		}
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -373,7 +423,7 @@ func (s *Server) ProxyFailoverHandler(parent context.Context) netproxy.AccountDi
 			close(flight.done)
 			s.proxySwitchFlights.Delete(route)
 		}()
-		switchCtx, cancel := context.WithTimeout(parent, 45*time.Second)
+		switchCtx, cancel := context.WithTimeout(parent, 75*time.Second)
 		defer cancel()
 		id, err := s.store.RecordAccountDialFailure(switchCtx, accountID, revision, key)
 		if err == nil && id == 0 {

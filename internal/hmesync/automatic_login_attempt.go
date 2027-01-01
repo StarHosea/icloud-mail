@@ -704,6 +704,18 @@ func (s *Service) startAutomaticLogin(ctx context.Context, attempt *automaticLog
 		}
 		attempt.remoteStarted = true
 		attempt.managed, attempt.verify, err = client.SignInAccount(attempt.appleCtx, attempt.appleID, attempt.credentials.Password, region, previous)
+		if err != nil && ctx.Err() == nil && isAutoLoginProxyFailoverError(err) && s.switchAutoLoginAttemptProxyInPlace(ctx, attempt) {
+			var cleanPrev *apple.AccountSession
+			if previous != nil {
+				cleanPrev = &apple.AccountSession{
+					AppleID:     previous.AppleID,
+					Region:      previous.Region,
+					CountryCode: previous.CountryCode,
+					TrustToken:  previous.TrustToken,
+				}
+			}
+			attempt.managed, attempt.verify, err = client.SignInAccount(attempt.appleCtx, attempt.appleID, attempt.credentials.Password, region, cleanPrev)
+		}
 		if err == nil && !sameEmail(attempt.managed.AppleID, attempt.appleID) {
 			return wrapError(CodeAccountMismatch, ErrAccountMismatch, nil)
 		}
@@ -750,6 +762,9 @@ func (s *Service) startAutomaticLogin(ctx context.Context, attempt *automaticLog
 		}
 		attempt.remoteStarted = true
 		attempt.web, attempt.verify, err = s.client.SignIn(attempt.appleCtx, attempt.appleID, attempt.credentials.Password, region, previous)
+		if err != nil && ctx.Err() == nil && isAutoLoginProxyFailoverError(err) && s.switchAutoLoginAttemptProxyInPlace(ctx, attempt) {
+			attempt.web, attempt.verify, err = s.client.SignIn(attempt.appleCtx, attempt.appleID, attempt.credentials.Password, region, previous)
+		}
 		// 后台自动登录严禁静默代签 Apple 新条款，遇到条款变更原样透传给人工处理（needs_action）。
 		if err != nil {
 			_ = s.preserveFailedWebTrust(ctx, attempt.account.ID, identityOf(attempt.account), attempt.appleID, region, attempt.web)
@@ -916,6 +931,36 @@ func shouldDeferTransientBadCredentials(attempt automaticLoginAttempt, state dom
 		return false
 	}
 	return state.Failures == 1
+}
+
+func isAutoLoginProxyFailoverError(err error) bool {
+	var e *apple.Error
+	if !errors.As(err, &e) || e == nil || !errors.Is(e, apple.ErrService) {
+		return false
+	}
+	if e.StatusCode == 0 && e.Err != nil && !errors.Is(e.Err, context.Canceled) {
+		return true
+	}
+	return e.StatusCode == http.StatusBadGateway ||
+		e.StatusCode == http.StatusServiceUnavailable ||
+		e.StatusCode == http.StatusGatewayTimeout
+}
+
+func (s *Service) switchAutoLoginAttemptProxyInPlace(ctx context.Context, attempt *automaticLoginAttempt) bool {
+	if ctx.Err() != nil || attempt == nil {
+		return false
+	}
+	if !s.failoverAccountProxyOnUpstreamFailure(ctx, attempt.account, attempt.channel) {
+		return false
+	}
+	if updated, err := s.repo.GetAccount(ctx, attempt.account.ID); err == nil &&
+		updated.Enabled && sameIdentity(identityOf(updated), identityOf(attempt.account)) {
+		if newAppleCtx, proxyErr := s.accountProxyForAccount(ctx, updated); proxyErr == nil {
+			attempt.account = updated
+			attempt.appleCtx = newAppleCtx
+		}
+	}
+	return true
 }
 
 func isSignInCompleteAuthRejectionOp(op string) bool {
@@ -1097,21 +1142,18 @@ func (s *Service) finishAutomaticLogin(ctx context.Context, attempt *automaticLo
 			isServerError := transportFailure.StatusCode >= 500
 			isWebExchangeOp := transportFailure.Op == "exchange Apple session token" || transportFailure.Op == "validate Apple session"
 			tryFailover := func() {
-				var maxDelay time.Duration
-				switch {
-				case isTransientTransport && (state.Failures == 1 || state.Failures == 2 || state.Failures == 3):
-					maxDelay = 5 * time.Second
-				case isServerError &&
+				if state.Failures < 1 || state.Failures > 6 {
+					return
+				}
+				retryable5xx := isServerError &&
 					(transportFailure.StatusCode == http.StatusServiceUnavailable ||
 						transportFailure.StatusCode == http.StatusBadGateway ||
-						transportFailure.StatusCode == http.StatusGatewayTimeout) &&
-					(state.Failures == 2 || state.Failures == 4):
-					maxDelay = 15 * time.Second
-				default:
+						transportFailure.StatusCode == http.StatusGatewayTimeout)
+				if !isTransientTransport && !retryable5xx {
 					return
 				}
 				if s.failoverAccountProxyOnUpstreamFailure(ctx, attempt.account, attempt.channel) {
-					delay = min(delay, maxDelay)
+					delay = min(delay, 5*time.Second)
 				}
 			}
 			if isWebExchangeOp && (isTransientTransport || isServerError) {

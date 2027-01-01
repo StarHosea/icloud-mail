@@ -354,6 +354,9 @@ func (c *Client) accountCallPolicy(ctx context.Context, s *AccountSession, metho
 			}
 		}
 		failure := accountResponseError(r, kind)
+		if r.status >= 500 && failure.Op == "account API" {
+			failure.Op = "account " + method + " " + u.Host + u.Path
+		}
 		if allowRepair && r.status == http.StatusPreconditionFailed && kind != ErrTwoFactorCode {
 			failure.Op = loginRepairDiagnostic(r, headers.Get("X-Apple-Widget-Key"))
 		}
@@ -560,6 +563,9 @@ func (c *Client) SignInAccount(ctx context.Context, appleID, password string, re
 	case len(previous.Cookies) > 0 && accountCookieRejected(err):
 		clean.TrustToken = previous.TrustToken
 		delay = 200 * time.Millisecond
+	case len(previous.Cookies) > 0 && accountSignInRetryable5xx(err):
+		clean.TrustToken = previous.TrustToken
+		delay = 200 * time.Millisecond
 	case inAuthStage && (len(previous.Cookies) > 0 || strings.TrimSpace(previous.TrustToken) != "") && accountSessionConflict(err):
 		delay = 500 * time.Millisecond
 	default:
@@ -583,6 +589,16 @@ func accountSessionConflict(err error) bool {
 	return ok && e != nil && e.StatusCode == http.StatusBadRequest && e.Kind == ErrService && e.RetryAfter == 0 && e.Err == nil &&
 		ClassifyServiceCode(e.ServiceCode) == ServiceCodeSessionConflict && !IsRateLimited(err) &&
 		!errors.Is(err, ErrTermsRequired) && !errors.Is(err, ErrAuthentication)
+}
+
+func accountSignInRetryable5xx(err error) bool {
+	e, ok := err.(*Error)
+	if !ok || e == nil || e.Kind != ErrService {
+		return false
+	}
+	return e.StatusCode == http.StatusBadGateway ||
+		e.StatusCode == http.StatusServiceUnavailable ||
+		e.StatusCode == http.StatusGatewayTimeout
 }
 
 func accountCookieRejected(err error) bool {

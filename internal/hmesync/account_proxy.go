@@ -110,7 +110,7 @@ func (s *Service) failoverAccountProxyOnUpstreamFailure(ctx context.Context, acc
 	case domain.AutoLoginChannelICloudWeb:
 		target = "idmsa.apple.com:443"
 	}
-	failoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	failoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 	defer cancel()
 	_, switched := cfg.Failover(failoverCtx, target)
 	if switched {

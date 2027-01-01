@@ -43,6 +43,53 @@ func TestW2BSignInCookieRetry(t *testing.T) {
 	}
 }
 
+func TestSignInAccountRetriesWithoutCookiesOn503(t *testing.T) {
+	calls := 0
+	var firstHadCookie, secondHadCookie bool
+	client, err := NewClient(Config{Transport: w2bTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			firstHadCookie = req.Header.Get("Cookie") != ""
+		} else {
+			secondHadCookie = req.Header.Get("Cookie") != ""
+		}
+		return &http.Response{
+			Request:    req,
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := &AccountSession{
+		AppleID:    "user@example.com",
+		TrustToken: "trust-keep",
+		Cookies: []PersistentCookie{{
+			Name:     "old",
+			Value:    "1",
+			Domain:   "account.apple.com",
+			Path:     "/",
+			HostOnly: true,
+			Secure:   true,
+		}},
+	}
+	s, _, signErr := client.SignInAccount(context.Background(), prev.AppleID, "unused", RegionGlobal, prev)
+	if signErr == nil {
+		t.Fatal("expected 503 error")
+	}
+	if calls != 2 || !firstHadCookie || secondHadCookie {
+		t.Fatalf("expected 2 calls (with cookie then clean), got calls=%d firstHadCookie=%v secondHadCookie=%v", calls, firstHadCookie, secondHadCookie)
+	}
+	if s.TrustToken != "trust-keep" || len(prev.Cookies) != 1 {
+		t.Fatalf("expected TrustToken preserved and prev unmodified, got trust=%q prevCookies=%d", s.TrustToken, len(prev.Cookies))
+	}
+	if !strings.Contains(signErr.Error(), "account.apple.com") {
+		t.Fatalf("expected 5xx op to include failing host/path, got %v", signErr)
+	}
+}
+
 func TestW2BClassifyCreation(t *testing.T) {
 	for _, tt := range []struct {
 		body, category, code string
