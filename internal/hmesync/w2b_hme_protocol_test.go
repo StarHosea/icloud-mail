@@ -438,6 +438,12 @@ func TestW2BStage2WebFallbackWithoutAccountOrThirdPartyEmail(t *testing.T) {
 	})
 }
 
+type zeroAlias26115Cipher struct{ plainSessionCipher }
+
+func (zeroAlias26115Cipher) EncryptPendingAliasAPIKey(raw string) (string, error) {
+	return "key:" + raw, nil
+}
+
 type zeroAlias26115Repo struct {
 	*fakeForwardingRepo
 	progress        store.MailSetupProgress
@@ -808,7 +814,7 @@ func TestZeroAliasCreationProceedsOn26115AndReconcilesForwarding(t *testing.T) {
 						}, s, nil
 					},
 				}
-				svc, err := New(repo, plainSessionCipher{}, client, stubLocker{})
+				svc, err := New(repo, zeroAlias26115Cipher{}, client, stubLocker{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -900,7 +906,7 @@ func TestZeroAliasCreationProceedsOn26115AndReconcilesForwarding(t *testing.T) {
 				return a, s, nil
 			},
 		}
-		svc, err := New(repo, plainSessionCipher{}, client, stubLocker{})
+		svc, err := New(repo, zeroAlias26115Cipher{}, client, stubLocker{})
 		if err != nil {
 			t.Fatal(err)
 		}
