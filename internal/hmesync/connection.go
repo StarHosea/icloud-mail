@@ -266,6 +266,12 @@ func (s *Service) requestHMEConnection(ctx context.Context, adminID, accountID i
 		if len(channels) == 0 {
 			return nil
 		}
+		// Reject blocked reconnects before publishing a demand that cannot start.
+		if highPriorityManual {
+			if err := s.checkLoginGuard(ctx, x.account); err != nil {
+				return err
+			}
+		}
 		repo, ok := s.repo.(hmeConnectionDemandRepository)
 		if !ok {
 			return errors.New("HME connection demand storage is unavailable")

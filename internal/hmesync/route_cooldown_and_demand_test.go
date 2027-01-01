@@ -623,3 +623,41 @@ func TestRequestHMEConnectionManualDemandBypassesBackoffWithoutReset(t *testing.
 		}
 	})
 }
+
+type loginProbeGuard struct {
+	stubAntiBanGuard
+	after  error
+	probes int
+}
+
+func (g *loginProbeGuard) RefreshMissingLoginProxyProfile(_ context.Context, _ domain.Account, cause error) bool {
+	if cause != g.checkErr {
+		return false
+	}
+	g.probes++
+	g.checkErr = g.after
+	return true
+}
+
+func TestManualLoginDemandRechecksProxyBeforeQueue(t *testing.T) {
+	missing := errors.New("missing proxy profile")
+	for _, tc := range []struct {
+		name    string
+		after   error
+		demands int
+	}{
+		{"ready", nil, 1},
+		{"failed", missing, 0},
+		{"region blocked", errors.New("region mismatch"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, repo := newTestDemandService(t, time.Now(), domain.AccountAutoLoginState{AccountID: 401, Channel: domain.AutoLoginChannelICloudWeb, ConfigRevision: 1})
+			guard := &loginProbeGuard{stubAntiBanGuard: stubAntiBanGuard{checkErr: missing}, after: tc.after}
+			svc.SetAntiBanGuard(guard)
+			_, err := svc.requestHMEConnection(netproxy.WithManualEgress(context.Background()), 0, 401, domain.HMEIntentManage, domain.AutoLoginChannelICloudWeb, hmeOperationDemand)
+			if !errors.Is(err, tc.after) || guard.probes != 1 || len(repo.demands) != tc.demands {
+				t.Fatalf("err=%v probes=%d demands=%d", err, guard.probes, len(repo.demands))
+			}
+		})
+	}
+}

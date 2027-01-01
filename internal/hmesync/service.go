@@ -210,6 +210,23 @@ func (s *Service) checkAntiBanGuard(ctx context.Context, account domain.Account,
 	return nil
 }
 
+func (s *Service) checkLoginGuard(ctx context.Context, account domain.Account) error {
+	err := s.checkAntiBanGuard(ctx, account, true)
+	if err == nil || !netproxy.ManualEgress(ctx) {
+		return err
+	}
+	probe, ok := s.antiBan().(interface {
+		RefreshMissingLoginProxyProfile(context.Context, domain.Account, error) bool
+	})
+	if !ok || !probe.RefreshMissingLoginProxyProfile(ctx, account, err) {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.checkAntiBanGuard(ctx, account, true)
+}
+
 func (s *Service) recordAntiBanRisk(ctx context.Context, account domain.Account, region string, err error) {
 	if err == nil {
 		return
@@ -1219,15 +1236,8 @@ func (s *Service) SyncAliases(ctx context.Context, accountID int64) (SyncResult,
 	}
 	// A rejected login preflight never publishes a login attempt. Surface
 	// that rejection before queuing a demand that cannot complete.
-	if guardErr := s.checkAntiBanGuard(ctx, x.account, true); guardErr != nil {
-		if probe, ok := s.antiBan().(interface {
-			RefreshMissingLoginProxyProfile(context.Context, domain.Account, error) bool
-		}); ok && probe.RefreshMissingLoginProxyProfile(ctx, x.account, guardErr) {
-			guardErr = s.checkAntiBanGuard(ctx, x.account, true)
-		}
-		if guardErr != nil {
-			return result, guardErr
-		}
+	if err := s.checkLoginGuard(ctx, x.account); err != nil {
+		return result, err
 	}
 	result, err = s.syncAliasesOnce(ctx, accountID, channel)
 	s.reportAccountLock(ctx, accountID, err)

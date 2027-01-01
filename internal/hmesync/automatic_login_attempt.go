@@ -317,7 +317,7 @@ func (s *Service) prepareLogin(ctx context.Context, config domain.AccountAutoLog
 	if err != nil || !account.Enabled || domain.NormalizeMailboxType(account.MailboxType) != domain.MailboxTypeICloud {
 		return nil, err
 	}
-	if guardErr := s.checkAntiBanGuard(ctx, account, true); guardErr != nil {
+	if guardErr := s.checkLoginGuard(ctx, account); guardErr != nil {
 		return nil, guardErr
 	}
 	if (!manual && !s.automaticChannelDue(ctx, current, channel)) || s.hasInteractiveLogin(config.AccountID) {
