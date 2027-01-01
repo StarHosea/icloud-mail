@@ -965,7 +965,7 @@ func TestCNSetupNotImplementedFallsBackWithoutWebTerms(t *testing.T) {
 		prefInvalidDevPlist := `<plist version="1.0"><dict><key>ErrorID</key><string>ICLOUD_INVALID_DEVICE_TOKEN</string></dict></plist>`
 		tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			switch {
-			case r.URL.Host == "setup.icloud.com.cn" && (r.URL.Path == "/setup/iosbuddy/loginDelegates" || r.URL.Path == "/setup/update_account_ui"):
+			case r.URL.Host == "setup.icloud.com.cn" && (r.URL.Path == "/setup/iosbuddy/loginDelegates" || r.URL.Path == "/setup/update_account_ui" || r.URL.Path == "/setup/signin/v2/login" || r.URL.Path == "/setup/prefpane/loginDelegates"):
 				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("Not Implemented\n")), Request: r}, nil
 			case r.URL.Host == "setup.icloud.com" && r.URL.Path == "/setup/iosbuddy/loginDelegates":
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(serverProblemPlist)), Request: r}, nil
