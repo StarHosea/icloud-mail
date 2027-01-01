@@ -111,6 +111,9 @@ func resolveNativeDelegateTermsRegion(err error, fallbackRegion string) string {
 		if strings.HasSuffix(origin, ".icloud.com.cn") {
 			return "cn"
 		}
+		if strings.EqualFold(strings.TrimSpace(fallbackRegion), "cn") {
+			return "cn"
+		}
 		return "global"
 	}
 	return fallbackRegion

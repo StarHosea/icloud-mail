@@ -696,7 +696,10 @@ func TestNativeRecoveryLoginDelegatesTermsBridgeFallback(t *testing.T) {
 		if got := resolveNativeDelegateTermsRegion(&applenative.DelegateError{AttemptedOrigin: "setup.icloud.com.cn"}, "global"); got != "cn" {
 			t.Fatalf("resolveNativeDelegateTermsRegion(cn origin)=%q want cn", got)
 		}
-		if got := resolveNativeDelegateTermsRegion(&applenative.DelegateError{AttemptedOrigin: "setup.icloud.com"}, "cn"); got != "global" {
+		if got := resolveNativeDelegateTermsRegion(&applenative.DelegateError{AttemptedOrigin: "setup.icloud.com"}, "cn"); got != "cn" {
+			t.Fatalf("resolveNativeDelegateTermsRegion(global fallback origin with cn account)=%q want cn", got)
+		}
+		if got := resolveNativeDelegateTermsRegion(&applenative.DelegateError{AttemptedOrigin: "setup.icloud.com"}, "global"); got != "global" {
 			t.Fatalf("resolveNativeDelegateTermsRegion(global origin)=%q want global", got)
 		}
 		if got := resolveNativeDelegateTermsRegion(&applenative.DelegateError{}, "cn"); got != "cn" {
@@ -937,16 +940,16 @@ func TestCNSetupNotImplementedFallsBackWithoutWebTerms(t *testing.T) {
 		})
 		ch := newFinishTestChallenge(t, svc, account, "cn", tr)
 		_, err := svc.finishNativeLogin(t.Context(), ch)
-		pre, _, _ := bridge.snapshotCounts()
+		pre, preRegions, _ := bridge.snapshotCounts()
 		hasNAC, nacReason, _ := applenative.DelegateNACDiagnostics(err)
 		if !termsAccepted ||
 			applenative.DelegateUpstreamReason(err) == "server_blocking_signin" ||
 			!applenative.IsInvalidMacIdentityDelegateError(err) ||
 			hasNAC == nil || *hasNAC ||
 			nacReason != "nac_hardware_enc_unavailable" ||
-			pre < 1 {
-			t.Fatalf("termsAccepted=%v err=%v code=%q reason=%q hasNAC=%v nacReason=%q pre=%d",
-				termsAccepted, err, applenative.DelegateDiagnosticCode(err), applenative.DelegateUpstreamReason(err), hasNAC, nacReason, pre)
+			pre < 1 || len(preRegions) < 1 || preRegions[0] != "cn" {
+			t.Fatalf("termsAccepted=%v err=%v code=%q reason=%q hasNAC=%v nacReason=%q pre=%d preRegions=%v",
+				termsAccepted, err, applenative.DelegateDiagnosticCode(err), applenative.DelegateUpstreamReason(err), hasNAC, nacReason, pre, preRegions)
 		}
 	})
 
