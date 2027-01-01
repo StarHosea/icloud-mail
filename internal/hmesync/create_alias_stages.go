@@ -393,7 +393,11 @@ func (r *aliasCreationRun) canTryWebCreation(err error) bool {
 }
 
 func (r *aliasCreationRun) canTryWebCreationOnDirectoryFailure(err error) bool {
-	if !r.accountOnly || r.requestedChannel != "auto" || r.probe || r.hasPendingConfirmation || r.hasIntent || !remoteCreationDefinitelyFailed(err) {
+	if !r.accountOnly || r.requestedChannel != "auto" || r.probe || r.hasPendingConfirmation || r.hasIntent {
+		return false
+	}
+	var uncertain interface{ RemoteSideEffectPossible() bool }
+	if errors.As(err, &uncertain) && uncertain.RemoteSideEffectPossible() {
 		return false
 	}
 	return explicitWebFailure(err, apple.ErrInvalidResponse)
