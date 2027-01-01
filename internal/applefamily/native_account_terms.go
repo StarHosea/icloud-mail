@@ -229,6 +229,7 @@ func (s *Service) optionalAccountAPSTokenHex(ctx context.Context, accountID int6
 
 func stopDelegateActivation(err error) bool {
 	return isSetupRateLimitedError(err) ||
+		applenative.DelegateUpstreamReason(err) == "server_blocking_signin" ||
 		errors.Is(err, applenative.ErrNativeTermsMismatch) ||
 		applenative.IsNACRefreshFailedDelegateError(err) ||
 		errors.Is(err, context.Canceled) ||

@@ -12,7 +12,36 @@ import (
 	"github.com/gin-gonic/gin"
 	"icloud-api/internal/apple"
 	"icloud-api/internal/applefamily"
+	"icloud-api/internal/applenative"
 )
+
+func TestNativeCompletionPendingDelegateServerProblem(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	err := errors.Join(applefamily.ErrNativeAuthCompletionPending, &applenative.DelegateError{
+		Code: "DELEGATE_MOBILEME_STATUS_1", UpstreamReason: "server_blocking_signin", AttemptedOrigin: "setup.icloud.com",
+	})
+	(&Server{}).writeNativeAuthError(c, "apple_native_verify", err)
+	var body struct {
+		Error struct {
+			Code      string
+			Message   string
+			MessageZH string `json:"message_zh"`
+			Details   map[string]any
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	d := body.Error.Details
+	if w.Code != 503 || body.Error.Code != "NATIVE_AUTH_COMPLETION_PENDING" ||
+		!strings.Contains(body.Error.MessageZH, "服务器问题") || !strings.Contains(body.Error.Message, "server problem") ||
+		d["diagnostic_code"] != "DELEGATE_MOBILEME_STATUS_1" || d["upstream_reason"] != "server_blocking_signin" ||
+		d["attempted_origin"] != "setup.icloud.com" || d["retry_without_new_code"] != true {
+		t.Fatalf("unexpected response: %s", w.Body.String())
+	}
+}
 
 func TestNativeCompletionPendingPreservesActionableError(t *testing.T) {
 	gin.SetMode(gin.TestMode)

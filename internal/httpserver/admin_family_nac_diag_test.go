@@ -222,7 +222,7 @@ func TestNativeDelegateRejectionActivationPartitionAndUpstreamFocus(t *testing.T
 				UpstreamMessage: "Server problem is blocking sign in",
 				AttemptedOrigin: "setup.icloud.com",
 			},
-			wantSubstrings: []string{"暂时拦截了本次登录", "代理出口 IP", "Apple 响应重点：原文=Server problem is blocking sign in"},
+			wantSubstrings: []string{"Apple 返回服务器问题", "请稍后重试", "setup.icloud.com（外区/全球）", "Apple 响应重点：原文=Server problem is blocking sign in"},
 			wantOrigin:     "setup.icloud.com",
 			wantAppleMsg:   "Server problem is blocking sign in",
 		},

@@ -51,6 +51,12 @@ func retryableNativeCompletionError(err error) bool {
 	if errors.Is(err, apple.ErrInvalidSession) || errors.Is(err, hmesync.ErrSessionExpired) {
 		return false
 	}
+	// Apple asks the user to try later. Keep the verified challenge for a
+	// manual retry, without treating other mobileme rejections as transient.
+	if applenative.DelegateDiagnosticCode(err) == "DELEGATE_MOBILEME_STATUS_1" &&
+		applenative.DelegateUpstreamReason(err) == "server_blocking_signin" {
+		return !errors.Is(err, applenative.ErrRiskBlocked) && !errors.Is(err, applenative.ErrAccountRepairRequired)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}

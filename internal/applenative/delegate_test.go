@@ -457,6 +457,21 @@ func TestPreferDelegateErrorPreservesUnprovenNACReason(t *testing.T) {
 	}
 }
 
+func TestDelegateServerProblemIsNotActivation(t *testing.T) {
+	for _, message := range []string{
+		"发生服务器问题，无法使用 Apple ID 登录。请稍后尝试登录。",
+		"發生伺服器問題，無法使用 Apple ID 登入。請稍後再試。",
+		"A server problem is blocking sign in.",
+	} {
+		_, err := delegateTokens(map[string]any{"delegates": map[string]any{
+			"com.apple.mobileme": map[string]any{"status": "1", "localizedError": message},
+		}})
+		if DelegateUpstreamReason(err) != "server_blocking_signin" || IsDelegateActivationTermsError(err) || !isTerminalNonPartitionDelegateError(err) {
+			t.Fatalf("unexpected classification of %q: %v (%s)", message, err, DelegateUpstreamReason(err))
+		}
+	}
+}
+
 func TestDelegateMobileMeStatus1CrossPartitionAndUpstreamExtraction(t *testing.T) {
 	okPlist := `<plist version="1.0"><dict><key>dsid</key><string>12345</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>tok-cn-ok</string></dict></dict></dict></dict></dict></plist>`
 	bareStatus1Plist := `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer></dict></dict></dict></plist>`

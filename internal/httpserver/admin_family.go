@@ -136,7 +136,7 @@ func nativeDelegateRejectionMessage(err error) (string, gin.H) {
 	case upstreamReason == "account_locked" || strings.HasSuffix(code, "_ACCOUNT_LOCKED") || strings.HasSuffix(code, "_ACCOUNT_DISABLED"):
 		msg = "Apple 提示该账号已被锁定或停用（诊断码：" + code + "）；请先前往 iforgot.apple.com 解锁恢复后再重试"
 	case upstreamReason == "server_blocking_signin":
-		msg = "Apple 服务端暂时拦截了本次登录（诊断码：" + code + "）；通常与当前代理出口 IP 或账号临时风控有关，请更换干净代理节点或稍后重试"
+		msg = "Apple 返回服务器问题，暂时无法完成登录（诊断码：" + code + "）" + originHint + "。请稍后重试"
 	case upstreamReason == "terms_required" || strings.Contains(code, "TERMS"):
 		msg = "Apple 仍要求确认最新 iCloud / 媒体服务条款（诊断码：" + code + "）" + originHint + "；系统已自动尝试原生双条款与网页条款同意但未通过，请先在浏览器登录 icloud.com 或 icloud.com.cn 完成条款弹窗确认，再重试原生登录"
 	case upstreamReason == "not_icloud_account" || strings.HasSuffix(code, "_NOT_ICLOUD_ACCOUNT"):

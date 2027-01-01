@@ -586,6 +586,7 @@ func seedCandidateOnboardAccount(t *testing.T, ctx context.Context, repo *liveDT
 
 func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	serverProblem := errors.New("simulate Apple delegate server problem")
 
 	runPath := func(t *testing.T, viaVerifyNativeCode bool, completionErr error) {
 		t.Helper()
@@ -610,6 +611,7 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 
 		var postdataCalls atomic.Int32
 		var verifyCalls atomic.Int32
+		var delegateCalls atomic.Int32
 		completionUnavailable := completionErr != nil
 		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			switch r.URL.Path {
@@ -622,10 +624,15 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 					Request:    r,
 				}, nil
 			case "/setup/iosbuddy/loginDelegates":
+				delegateCalls.Add(1)
+				body := okDelegatePlist
+				if completionUnavailable && completionErr == serverProblem {
+					body = `<plist version="1.0"><dict><key>status</key><integer>0</integer><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer><key>status-message</key><string>发生服务器问题，无法使用 Apple ID 登录。请稍后尝试登录。</string></dict></dict></dict></plist>`
+				}
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{},
-					Body:       io.NopCloser(strings.NewReader(okDelegatePlist)),
+					Body:       io.NopCloser(strings.NewReader(body)),
 					Request:    r,
 				}, nil
 			case "/grandslam/GsService2/postdata":
@@ -655,7 +662,7 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 			t.Fatalf("familyTransport: %v", err)
 		}
 		client := applenative.NewGSAClient(svc.familyHTTPTransport(tr), 5*time.Second, func(context.Context) (map[string]string, error) {
-			if completionUnavailable && verifyCalls.Load() > 0 {
+			if completionUnavailable && completionErr != serverProblem && verifyCalls.Load() > 0 {
 				return nil, completionErr
 			}
 			return map[string]string{
@@ -713,6 +720,9 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 			_, err := svc.VerifyDeviceOnboard(ctx, fix.account.ID, adminID, challengeID, "123456", applenative.MethodTrustedDevice, 0)
 			if !errors.Is(err, ErrNativeAuthCompletionPending) || !ch.codeVerified || ch.passwordBox == "" {
 				t.Fatalf("transient completion must retain verified state and encrypted credentials: %v", err)
+			}
+			if completionErr == serverProblem && (delegateCalls.Load() != 1 || applenative.DelegateUpstreamReason(err) != "server_blocking_signin" || shouldRetryNativeDelegateTermsViaWeb(err)) {
+				t.Fatalf("server problem must stop partition and terms retries: calls=%d err=%v", delegateCalls.Load(), err)
 			}
 			row, err := repo.GetAuthChallenge(ctx, challengeID)
 			if err != nil || row.Status != "pending" {
@@ -791,6 +801,9 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 	})
 	t.Run("resume_after_web_repair_start_expired", func(t *testing.T) {
 		runPath(t, false, repairStartError(apple.ErrInvalidSession, true, ""))
+	})
+	t.Run("resume_after_mobileme_server_problem", func(t *testing.T) {
+		runPath(t, false, serverProblem)
 	})
 	t.Run("finish_native_login_does_not_promote_candidate_during_onboarding", func(t *testing.T) {
 		// 专门验证防线 2：即便 ctx 未携带 inDeviceOnboardContextKey 且内存/DB 无挑战，

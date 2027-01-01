@@ -1199,7 +1199,7 @@ func LoginDelegatesV2(ctx context.Context, input DelegateV2Input) (DelegateToken
 // error indicates pending iCloud/AMS terms or unactivated mobileme status (e.g.
 // com.apple.mobileme.status=1, HTTP 409, status 3001, or TermsUpdateNeeded).
 func IsDelegateActivationTermsError(err error) bool {
-	if err == nil {
+	if err == nil || DelegateUpstreamReason(err) == "server_blocking_signin" {
 		return false
 	}
 	var de *DelegateError
@@ -1332,7 +1332,9 @@ func classifyDelegateReason(raw string) string {
 		strings.Contains(lower, "validation data"),
 		strings.Contains(lower, "invalid_mac_identity"):
 		return "invalid_mac_identity"
-	case strings.Contains(lower, "server problem is blocking"):
+	case strings.Contains(lower, "server problem is blocking"),
+		strings.Contains(lower, "服务器问题") && strings.Contains(lower, "无法使用") && strings.Contains(lower, "登录"),
+		strings.Contains(lower, "伺服器問題") && strings.Contains(lower, "無法使用") && strings.Contains(lower, "登入"):
 		return "server_blocking_signin"
 	case strings.Contains(lower, "terms"),
 		strings.Contains(lower, "agreement"),

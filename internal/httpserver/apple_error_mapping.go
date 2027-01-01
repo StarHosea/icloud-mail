@@ -61,9 +61,15 @@ func writeNativeAuthCompletionPending(c *gin.Context, err error) bool {
 	if !errors.Is(err, applefamily.ErrNativeAuthCompletionPending) {
 		return false
 	}
-	writeAdminAPIErrorDetails(c, http.StatusServiceUnavailable, "NATIVE_AUTH_COMPLETION_PENDING",
-		"验证码已通过，后续 Apple 接入尚未完成。请在当前验证会话过期前点击「重试完成接入」，无需重新获取验证码",
-		gin.H{"verification_completed": true, "retry_without_new_code": true})
+	msg := "验证码已通过，后续 Apple 接入尚未完成。请在当前验证会话过期前点击「重试完成接入」，无需重新获取验证码"
+	details := gin.H{"verification_completed": true, "retry_without_new_code": true}
+	if applenative.DelegateUpstreamReason(err) == "server_blocking_signin" {
+		msg = "验证码已通过，Apple 返回服务器问题，暂时无法完成登录。请稍后在当前验证会话过期前重试，无需重新获取验证码"
+		details["diagnostic_code"] = applenative.DelegateDiagnosticCode(err)
+		details["upstream_reason"] = applenative.DelegateUpstreamReason(err)
+		details["attempted_origin"] = applenative.DelegateAttemptedOrigin(err)
+	}
+	writeAdminAPIErrorDetails(c, http.StatusServiceUnavailable, "NATIVE_AUTH_COMPLETION_PENDING", msg, details)
 	return true
 }
 
