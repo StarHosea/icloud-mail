@@ -647,6 +647,8 @@ func (s *Service) createNativeAlias(ctx context.Context, id int64, channel strin
 			return err
 		}
 		forward := domain.NormalizeEmail(list.SelectedForwardTo)
+		uninitializedForwarding := false
+		desiredInitialForward := ""
 		if forward == "" {
 			if len(list.Aliases) == 0 {
 				if initTarget := s.selectInitialForwardingTarget(ctx, account, list.ForwardToEmails); initTarget != "" {
@@ -654,54 +656,80 @@ func (s *Service) createNativeAlias(ctx context.Context, id int64, channel strin
 						return isoErr
 					}
 					domain.ReportAliasCreationProgress(ctx, domain.AliasCreationPhaseInitializingForwarding, autoCreateInitializingForwardingPercent, 0)
-					updateErr := mapAppleError(s.nativeHME.NativeHMEUpdateForwardTo(ctx, id, initTarget), false)
-					if forwardingWriteRejected(updateErr) {
-						return updateErr
-					}
-					verifyCtx, cancelVerify := context.WithTimeout(context.WithoutCancel(ctx), autoCreateRecoveryTimeout)
-					verified, verifyErr := s.nativeHME.NativeHMEList(verifyCtx, id)
-					cancelVerify()
-					if verifyErr != nil {
-						return errors.Join(updateErr, mapAppleError(verifyErr, false))
-					}
-					if _, _, err := filterNativeAliases(verified, account.Email); err != nil {
-						return errors.Join(updateErr, err)
-					}
-					list = verified
-					if updateErr == nil && len(list.Aliases) == 0 && domain.NormalizeEmail(list.SelectedForwardTo) == "" {
-						list.SelectedForwardTo = initTarget
-					}
-					forward = domain.NormalizeEmail(list.SelectedForwardTo)
-					if forward != "" && !sameEmail(forward, initTarget) {
-						return wrapError(CodeAccountMismatch, ErrAccountMismatch, nil)
-					}
-					if forward == "" && updateErr != nil {
-						return errors.Join(wrapError(CodeForwardingTargetMissing, ErrForwardingTargetMissing, nil), updateErr)
+					rawUpdateErr := s.nativeHME.NativeHMEUpdateForwardTo(ctx, id, initTarget)
+					if isUninitializedHMEProfile26115(rawUpdateErr) {
+						uninitializedForwarding = true
+						desiredInitialForward = domain.NormalizeEmail(initTarget)
+						s.promotePendingMailForwardToFirstAlias(ctx, account)
+					} else {
+						updateErr := mapAppleError(rawUpdateErr, false)
+						if forwardingWriteRejected(updateErr) {
+							return updateErr
+						}
+						verifyCtx, cancelVerify := context.WithTimeout(context.WithoutCancel(ctx), autoCreateRecoveryTimeout)
+						verified, verifyErr := s.nativeHME.NativeHMEList(verifyCtx, id)
+						cancelVerify()
+						if verifyErr != nil {
+							return errors.Join(updateErr, mapAppleError(verifyErr, false))
+						}
+						if _, _, err := filterNativeAliases(verified, account.Email); err != nil {
+							return errors.Join(updateErr, err)
+						}
+						list = verified
+						if updateErr == nil && len(list.Aliases) == 0 && domain.NormalizeEmail(list.SelectedForwardTo) == "" {
+							list.SelectedForwardTo = initTarget
+						}
+						forward = domain.NormalizeEmail(list.SelectedForwardTo)
+						if forward != "" && !sameEmail(forward, initTarget) {
+							return wrapError(CodeAccountMismatch, ErrAccountMismatch, nil)
+						}
+						if forward == "" && updateErr != nil {
+							return errors.Join(wrapError(CodeForwardingTargetMissing, ErrForwardingTargetMissing, nil), updateErr)
+						}
 					}
 				}
 			}
-			if forward == "" {
+			if forward == "" && !uninitializedForwarding {
 				return wrapError(CodeForwardingTargetMissing, ErrForwardingTargetMissing, nil)
 			}
 		}
-		confirm := func(pending domain.PendingAliasAPIKey, remote apple.Alias) error {
-			if !sameEmail(remote.HME, pending.Address) || !remote.IsActive || !sameEmail(remote.ForwardToEmail, forward) {
+		confirm := func(pending domain.PendingAliasAPIKey, remote apple.Alias, candidates []string) error {
+			mergedCandidates := candidates
+			if len(mergedCandidates) == 0 {
+				mergedCandidates = list.ForwardToEmails
+			}
+			forwardOK := sameEmail(remote.ForwardToEmail, forward)
+			if uninitializedForwarding {
+				forwardOK = s.allowedZeroAliasForwardTarget(ctx, account, remote.ForwardToEmail, desiredInitialForward, mergedCandidates)
+			}
+			if !sameEmail(remote.HME, pending.Address) || !remote.IsActive || !forwardOK {
 				return markPendingConfirmation(wrapError(CodeAliasConfirmationPending, ErrAliasConfirmationPending, nil))
 			}
 			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoCreatePersistTimeout)
 			defer cancel()
-			return s.locker.WithAccountLock(persistCtx, id, func() error {
+			confirmErr := s.locker.WithAccountLock(persistCtx, id, func() error {
 				if err := s.nativeAccountUnchanged(persistCtx, account); err != nil {
 					return err
 				}
 				var err error
 				created, err = repo.ConfirmNativeAliasCandidate(persistCtx, account, pending.ID)
+				if err == nil && uninitializedForwarding && desiredInitialForward != "" && sameEmail(remote.ForwardToEmail, desiredInitialForward) {
+					snap := apple.ListResult{
+						SelectedForwardTo: desiredInitialForward,
+						ForwardToEmails:   mergedCandidates,
+					}
+					_ = s.saveSyncForwardingSnapshot(persistCtx, account, syncDirectory{list: snap, fromNative: true})
+				}
 				return err
 			})
+			if confirmErr == nil && uninitializedForwarding && desiredInitialForward != "" && !sameEmail(remote.ForwardToEmail, desiredInitialForward) {
+				s.reconcilePostFirstAliasNativeForwarding(ctx, account, desiredInitialForward, mergedCandidates)
+			}
+			return confirmErr
 		}
 		if pendingErr == nil {
 			if remote, found := findAppleAlias(list.Aliases, pending.Address); found {
-				return confirm(pending, remote)
+				return confirm(pending, remote, list.ForwardToEmails)
 			}
 			if pending.CreationChannel != "apple_native" || pending.CreationRemoteID != "" {
 				return markPendingConfirmation(wrapError(CodeAliasConfirmationPending, ErrAliasConfirmationPending, nil))
@@ -731,7 +759,7 @@ func (s *Service) createNativeAlias(ctx context.Context, id int64, channel strin
 					return markPendingConfirmation(err)
 				}
 				if remote, found := findAppleAlias(confirmed.Aliases, pending.Address); found {
-					return confirm(pending, remote)
+					return confirm(pending, remote, confirmed.ForwardToEmails)
 				}
 			}
 			return markPendingConfirmation(wrapError(CodeAliasConfirmationPending, ErrAliasConfirmationPending, errors.Join(mapAppleError(reserveErr, false), mapAppleError(readErr, false))))
@@ -893,7 +921,7 @@ func (s *Service) createNativeAlias(ctx context.Context, id int64, channel strin
 			if recovery.missing || !generated.IsActive {
 				return markPendingConfirmation(wrapError(CodeAliasConfirmationPending, ErrAliasConfirmationPending, nil))
 			}
-			return confirm(domain.PendingAliasAPIKey{Alias: candidate}, generated)
+			return confirm(domain.PendingAliasAPIKey{Alias: candidate}, generated, list.ForwardToEmails)
 		}
 		nativeRemoteStarted = true
 		if isoErr := s.checkScheduledSelfHealIsolation(ctx, id, probe); isoErr != nil {
@@ -919,12 +947,46 @@ func (s *Service) createNativeAlias(ctx context.Context, id int64, channel strin
 				return markPendingConfirmation(err)
 			}
 			if remote, found := findAppleAlias(confirmed.Aliases, address); found {
-				return confirm(domain.PendingAliasAPIKey{Alias: candidate}, remote)
+				return confirm(domain.PendingAliasAPIKey{Alias: candidate}, remote, confirmed.ForwardToEmails)
 			}
 		}
 		return markPendingConfirmation(wrapError(CodeAliasConfirmationPending, ErrAliasConfirmationPending, errors.Join(mapAppleError(reserveErr, false), mapAppleError(readErr, false))))
 	})
 	return created, err
+}
+
+func (s *Service) reconcilePostFirstAliasNativeForwarding(ctx context.Context, account domain.Account, target string, candidates []string) {
+	target = domain.NormalizeEmail(target)
+	if target == "" || s.nativeHME == nil {
+		return
+	}
+	if len(candidates) > 0 && !containsForwardingCandidate(candidates, target) {
+		return
+	}
+	postCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoCreateRecoveryTimeout)
+	defer cancel()
+	if err := s.nativeHME.NativeHMEUpdateForwardTo(postCtx, account.ID, target); err != nil {
+		return
+	}
+	verified, listErr := s.nativeHME.NativeHMEList(postCtx, account.ID)
+	if listErr != nil || !sameEmail(confirmedForwardingTarget(verified), target) {
+		return
+	}
+	if _, _, err := filterNativeAliases(verified, account.Email); err != nil {
+		return
+	}
+	if len(verified.ForwardToEmails) == 0 && len(candidates) > 0 {
+		verified.ForwardToEmails = candidates
+	}
+	verified.SelectedForwardTo = target
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), autoCreatePersistTimeout)
+	defer cancelPersist()
+	_ = s.locker.WithAccountLock(persistCtx, account.ID, func() error {
+		if err := s.nativeAccountUnchanged(persistCtx, account); err != nil {
+			return err
+		}
+		return s.saveSyncForwardingSnapshot(persistCtx, account, syncDirectory{list: verified, fromNative: true})
+	})
 }
 
 // Only resume the explicit intent that was waiting before creation began.

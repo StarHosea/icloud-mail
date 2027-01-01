@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -433,6 +434,484 @@ func TestW2BStage2WebFallbackWithoutAccountOrThirdPartyEmail(t *testing.T) {
 		}
 		if _, _, err := svc.prepareWebCreationFallback(ctx, repo.account, icloudForwardTo, false); err != nil {
 			t.Fatalf("matching explicit forwardTarget failed: %v", err)
+		}
+	})
+}
+
+type zeroAlias26115Repo struct {
+	*fakeForwardingRepo
+	progress        store.MailSetupProgress
+	finishedStatus  string
+	accountSess     domain.AppleWebSession
+	aliases         map[int64]domain.Alias
+	nextAliasID     int64
+	hasNative       bool
+	hasAccountSess  bool
+	hasWebSess      bool
+	nativeSessState string
+}
+
+func (r *zeroAlias26115Repo) GetNativeSession(context.Context, int64) (domain.NativeSession, error) {
+	if !r.hasNative {
+		return domain.NativeSession{}, store.ErrNotFound
+	}
+	status := r.nativeSessState
+	if status == "" {
+		status = "authenticated"
+	}
+	return domain.NativeSession{AccountID: r.account.ID, Status: status, HasMMEToken: true}, nil
+}
+
+func (r *zeroAlias26115Repo) GetAppleAccountSession(context.Context, int64) (domain.AppleWebSession, error) {
+	if !r.hasAccountSess {
+		return domain.AppleWebSession{}, store.ErrNotFound
+	}
+	return r.accountSess, nil
+}
+
+func (r *zeroAlias26115Repo) UpsertAppleAccountSession(_ context.Context, s domain.AppleWebSession) (domain.AppleWebSession, error) {
+	r.accountSess = s
+	r.hasAccountSess = true
+	return s, nil
+}
+
+func (r *zeroAlias26115Repo) DeleteAppleAccountSession(context.Context, int64) error {
+	r.hasAccountSess = false
+	return nil
+}
+
+func (r *zeroAlias26115Repo) GetAppleWebSession(context.Context, int64) (domain.AppleWebSession, error) {
+	if !r.hasWebSess {
+		return domain.AppleWebSession{}, store.ErrNotFound
+	}
+	return r.session, nil
+}
+
+func (r *zeroAlias26115Repo) UpsertAppleWebSession(_ context.Context, s domain.AppleWebSession) (domain.AppleWebSession, error) {
+	r.session = s
+	r.hasWebSess = true
+	return s, nil
+}
+
+func (r *zeroAlias26115Repo) GetMailSetupProgress(context.Context, domain.Account) (store.MailSetupProgress, error) {
+	return r.progress, nil
+}
+
+func (r *zeroAlias26115Repo) FinishMailForwardIntent(_ context.Context, _ domain.Account, id, status string) (bool, error) {
+	if r.progress.ForwardID != id {
+		return false, nil
+	}
+	r.progress.ForwardStatus = status
+	r.finishedStatus = status
+	return true, nil
+}
+
+func (r *zeroAlias26115Repo) GetPendingAutoAliasConfirmation(context.Context, int64) (domain.PendingAliasAPIKey, error) {
+	return domain.PendingAliasAPIKey{}, store.ErrNotFound
+}
+
+func (r *zeroAlias26115Repo) GetPendingAutoAliasConfirmationForChannel(context.Context, int64, string) (domain.PendingAliasAPIKey, error) {
+	return domain.PendingAliasAPIKey{}, store.ErrNotFound
+}
+
+func (r *zeroAlias26115Repo) CountEnabledAliasesByAccount(context.Context, int64) (int, error) {
+	return 0, nil
+}
+
+func (r *zeroAlias26115Repo) CountAliasCreationOccupancy(context.Context, int64) (int, error) {
+	return 0, nil
+}
+
+func (r *zeroAlias26115Repo) CreateNativeAliasCandidate(_ context.Context, _ domain.Account, alias domain.Alias, _ string) (domain.Alias, error) {
+	return r.createCandidate(alias), nil
+}
+
+func (r *zeroAlias26115Repo) ConfirmNativeAliasCandidate(_ context.Context, _ domain.Account, id int64) (domain.Alias, error) {
+	return r.confirmCandidate(id), nil
+}
+
+func (r *zeroAlias26115Repo) CreateAliasWithPendingAPIKey(_ context.Context, sess domain.AppleWebSession, alias domain.Alias, _ string) (domain.Alias, domain.AppleWebSession, error) {
+	return r.createCandidate(alias), sess, nil
+}
+
+func (r *zeroAlias26115Repo) ConfirmPendingAutoAlias(_ context.Context, sess domain.AppleWebSession, id int64) (domain.Alias, domain.AppleWebSession, error) {
+	return r.confirmCandidate(id), sess, nil
+}
+
+func (r *zeroAlias26115Repo) CreateAliasWithPendingAPIKeyForChannel(_ context.Context, _ string, sess domain.AppleWebSession, alias domain.Alias, _ string) (domain.Alias, domain.AppleWebSession, error) {
+	return r.createCandidate(alias), sess, nil
+}
+
+func (r *zeroAlias26115Repo) ConfirmPendingAutoAliasForChannel(_ context.Context, _ string, sess domain.AppleWebSession, id int64) (domain.Alias, domain.AppleWebSession, error) {
+	return r.confirmCandidate(id), sess, nil
+}
+
+func (r *zeroAlias26115Repo) SaveAliasCreationCandidateDetail(context.Context, int64, int64, string, string) error {
+	return nil
+}
+
+func (r *zeroAlias26115Repo) createCandidate(alias domain.Alias) domain.Alias {
+	r.nextAliasID++
+	alias.ID = r.nextAliasID
+	alias.LastSyncError = domain.AppleAliasConfirmationPending
+	if r.aliases == nil {
+		r.aliases = make(map[int64]domain.Alias)
+	}
+	r.aliases[alias.ID] = alias
+	return alias
+}
+
+func (r *zeroAlias26115Repo) confirmCandidate(id int64) domain.Alias {
+	alias := r.aliases[id]
+	alias.Enabled = true
+	alias.LastSyncError = ""
+	r.aliases[id] = alias
+	return alias
+}
+
+type zeroAlias26115NativeBackend struct {
+	*fakeNativeForwardingBackend
+	generateFn     func(context.Context, int64) (apple.Alias, error)
+	reserveFn      func(context.Context, int64, string, string, string) (apple.Alias, error)
+	reconcileCalls int
+	reconcileFn    func(context.Context, domain.Account) error
+}
+
+func (b *zeroAlias26115NativeBackend) NativeHMEGenerate(ctx context.Context, id int64) (apple.Alias, error) {
+	return b.generateFn(ctx, id)
+}
+
+func (b *zeroAlias26115NativeBackend) NativeHMEReserve(ctx context.Context, id int64, address, label, note string) (apple.Alias, error) {
+	return b.reserveFn(ctx, id, address, label, note)
+}
+
+func (b *zeroAlias26115NativeBackend) ReconcileFirstAliasForwarding(ctx context.Context, account domain.Account) error {
+	b.reconcileCalls++
+	if b.reconcileFn != nil {
+		return b.reconcileFn(ctx, account)
+	}
+	return nil
+}
+
+type zeroAlias26115WebClient struct {
+	*fakeForwardingWebClient
+	createAliasFn        func(context.Context, apple.Session, string, string) (apple.Alias, apple.Session, error)
+	listAccountAliasesFn func(context.Context, apple.AccountSession) (apple.ListResult, apple.AccountSession, error)
+	createAccountAliasFn func(context.Context, apple.AccountSession, string, string) (apple.Alias, apple.AccountSession, error)
+	getAccountAliasFn    func(context.Context, apple.AccountSession, apple.Alias) (apple.Alias, apple.AccountSession, error)
+}
+
+func (c *zeroAlias26115WebClient) CreateAlias(ctx context.Context, s apple.Session, label, note string) (apple.Alias, apple.Session, error) {
+	return c.createAliasFn(ctx, s, label, note)
+}
+
+func (c *zeroAlias26115WebClient) ListAccountAliases(ctx context.Context, s apple.AccountSession) (apple.ListResult, apple.AccountSession, error) {
+	return c.listAccountAliasesFn(ctx, s)
+}
+
+func (c *zeroAlias26115WebClient) CreateAccountAlias(ctx context.Context, s apple.AccountSession, label, note string) (apple.Alias, apple.AccountSession, error) {
+	return c.createAccountAliasFn(ctx, s, label, note)
+}
+
+func (c *zeroAlias26115WebClient) GetAccountAlias(ctx context.Context, s apple.AccountSession, alias apple.Alias) (apple.Alias, apple.AccountSession, error) {
+	return c.getAccountAliasFn(ctx, s, alias)
+}
+
+func TestZeroAliasCreationProceedsOn26115AndReconcilesForwarding(t *testing.T) {
+	const (
+		origEmail   = "owner@qq.com"
+		icloudEmail = "owner@icloud.com"
+		firstAlias  = "first-alias@icloud.com"
+	)
+	err26115 := &apple.Error{
+		Kind:        apple.ErrService,
+		Op:          "update Hide My Email forwarding target",
+		StatusCode:  http.StatusOK,
+		ServiceCode: "-26115",
+	}
+
+	t.Run("native_26115_creates_first_alias_promotes_intent_and_reconciles", func(t *testing.T) {
+		ctx := context.Background()
+		repo := &zeroAlias26115Repo{
+			fakeForwardingRepo: &fakeForwardingRepo{
+				account: domain.Account{
+					ID:          5,
+					Email:       origEmail,
+					MailboxType: domain.MailboxTypeICloud,
+					ReceiveMode: domain.ReceiveModeNative,
+					Enabled:     true,
+				},
+			},
+			hasNative: true,
+			progress: store.MailSetupProgress{
+				State:          "ready",
+				CandidateEmail: icloudEmail,
+				ForwardID:      "fwd-1",
+				ForwardStatus:  "pending",
+				TargetEmail:    icloudEmail,
+			},
+		}
+		var (
+			updateCalls []string
+			reserved    bool
+			selected    string
+		)
+		native := &zeroAlias26115NativeBackend{
+			fakeNativeForwardingBackend: &fakeNativeForwardingBackend{
+				listFn: func(context.Context, int64) (apple.ListResult, error) {
+					res := apple.ListResult{
+						SelectedForwardTo: selected,
+						ForwardToEmails:   []string{origEmail, icloudEmail},
+					}
+					if reserved {
+						fwd := origEmail
+						if selected != "" {
+							fwd = selected
+						}
+						res.Aliases = []apple.Alias{{
+							HME:            firstAlias,
+							AnonymousID:    "anon-1",
+							ForwardToEmail: fwd,
+							IsActive:       true,
+						}}
+					}
+					return res, nil
+				},
+				updateFn: func(_ context.Context, _ int64, target string) error {
+					updateCalls = append(updateCalls, target)
+					if !reserved {
+						return err26115
+					}
+					selected = target
+					return nil
+				},
+			},
+		}
+		native.generateFn = func(context.Context, int64) (apple.Alias, error) {
+			return apple.Alias{HME: firstAlias, AnonymousID: "anon-1", IsActive: true}, nil
+		}
+		native.reserveFn = func(context.Context, int64, string, string, string) (apple.Alias, error) {
+			reserved = true
+			return apple.Alias{HME: firstAlias, AnonymousID: "anon-1", ForwardToEmail: origEmail, IsActive: true}, nil
+		}
+		svc, err := New(repo, selfHealTestCipher{}, stubAppleClient{}, stubLocker{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.SetNativeHMEBackend(native)
+
+		created, err := svc.ProbeAliasWithChannel(ctx, 5, "auto")
+		if err != nil {
+			t.Fatalf("native zero-alias -26115 failed: %v", err)
+		}
+		if !created.Enabled || created.Address != firstAlias {
+			t.Fatalf("unexpected created alias: %+v", created)
+		}
+		if len(updateCalls) != 2 || updateCalls[0] != icloudEmail || updateCalls[1] != icloudEmail {
+			t.Fatalf("expected pre-create (-26115) and post-create forwarding updates to %q, got %v", icloudEmail, updateCalls)
+		}
+		if repo.finishedStatus != "pending_first_alias" {
+			t.Fatalf("expected pending intent promoted to pending_first_alias, got %q", repo.finishedStatus)
+		}
+		if native.reconcileCalls != 1 {
+			t.Fatalf("expected ReconcileFirstAliasForwarding called once, got %d", native.reconcileCalls)
+		}
+		if !repo.hasSnap || repo.snapshot.SelectedForwardTo != icloudEmail {
+			t.Fatalf("expected forwarding snapshot updated to %q, got %+v", icloudEmail, repo.snapshot)
+		}
+	})
+
+	t.Run("web_26115_creates_first_alias_and_reconciles_and_rejects_foreign_target", func(t *testing.T) {
+		ctx := context.Background()
+		for _, tc := range []struct {
+			name        string
+			returnedFwd string
+			wantErr     error
+		}{
+			{name: "defaults_to_original_then_reconciles", returnedFwd: origEmail},
+			{name: "rejects_foreign_target", returnedFwd: "foreign@evil.example", wantErr: ErrAccountMismatch},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rawWebSess, err := json.Marshal(apple.Session{
+					AppleID: origEmail,
+					DSID:    "555111",
+					Region:  apple.RegionGlobal,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := &zeroAlias26115Repo{
+					fakeForwardingRepo: &fakeForwardingRepo{
+						account: domain.Account{
+							ID:          5,
+							Email:       origEmail,
+							MailboxType: domain.MailboxTypeICloud,
+							Enabled:     true,
+						},
+						session: domain.AppleWebSession{
+							AccountID:     5,
+							AppleID:       origEmail,
+							Region:        string(apple.RegionGlobal),
+							Authenticated: true,
+							Ciphertext:    string(rawWebSess),
+						},
+					},
+					hasWebSess: true,
+					progress: store.MailSetupProgress{
+						State:          "ready",
+						CandidateEmail: icloudEmail,
+						ForwardID:      "fwd-web",
+						ForwardStatus:  "pending",
+						TargetEmail:    icloudEmail,
+					},
+				}
+				var (
+					reserved    bool
+					selected    string
+					updateCalls []string
+				)
+				client := &zeroAlias26115WebClient{
+					fakeForwardingWebClient: &fakeForwardingWebClient{
+						validateFn: func(_ context.Context, s apple.Session) (apple.Session, error) { return s, nil },
+						listFn: func(_ context.Context, s apple.Session) (apple.ListResult, apple.Session, error) {
+							res := apple.ListResult{
+								SelectedForwardTo: selected,
+								ForwardToEmails:   []string{origEmail, icloudEmail},
+							}
+							if reserved {
+								res.Aliases = []apple.Alias{{
+									HME:            firstAlias,
+									AnonymousID:    "anon-web",
+									ForwardToEmail: tc.returnedFwd,
+									IsActive:       true,
+								}}
+							}
+							return res, s, nil
+						},
+						updateFn: func(_ context.Context, s apple.Session, target string) (apple.Session, error) {
+							updateCalls = append(updateCalls, target)
+							if !reserved {
+								return s, err26115
+							}
+							selected = target
+							return s, nil
+						},
+					},
+					createAliasFn: func(_ context.Context, s apple.Session, label, _ string) (apple.Alias, apple.Session, error) {
+						reserved = true
+						return apple.Alias{
+							HME:            firstAlias,
+							AnonymousID:    "anon-web",
+							Label:          label,
+							ForwardToEmail: tc.returnedFwd,
+							IsActive:       true,
+						}, s, nil
+					},
+				}
+				svc, err := New(repo, plainSessionCipher{}, client, stubLocker{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				created, err := svc.ProbeAliasWithChannel(ctx, 5, domain.AutoLoginChannelICloudWeb)
+				if tc.wantErr != nil {
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf("expected err=%v, got %v", tc.wantErr, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("web zero-alias -26115 failed: %v", err)
+				}
+				if !created.Enabled || created.Address != firstAlias {
+					t.Fatalf("unexpected created alias: %+v", created)
+				}
+				if len(updateCalls) != 2 || updateCalls[0] != icloudEmail || updateCalls[1] != icloudEmail {
+					t.Fatalf("expected pre- and post-create web UpdateForwardTo calls to %q, got %v", icloudEmail, updateCalls)
+				}
+				if !repo.hasSnap || repo.snapshot.SelectedForwardTo != icloudEmail {
+					t.Fatalf("expected snapshot updated to %q, got %+v", icloudEmail, repo.snapshot)
+				}
+			})
+		}
+	})
+
+	t.Run("apple_account_probe_auto_zero_alias_proceeds_without_selected_forward", func(t *testing.T) {
+		ctx := context.Background()
+		now := time.Now().UTC()
+		acctSess := apple.AccountSession{
+			AppleID:         origEmail,
+			Region:          apple.RegionGlobal,
+			APIKey:          "api-key",
+			SCNT:            "scnt",
+			SessionID:       "sid",
+			TrustToken:      "trust",
+			AuthenticatedAt: now,
+			ExpiresAt:       now.Add(time.Hour),
+			UpdatedAt:       now,
+			Cookies:         []apple.PersistentCookie{{Name: "myacinfo", Value: "tok", Domain: ".apple.com", Path: "/"}},
+		}
+		rawAcctSess, err := json.Marshal(apple.Session{
+			AppleID: origEmail,
+			Region:  apple.RegionGlobal,
+			Account: &acctSess,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo := &zeroAlias26115Repo{
+			fakeForwardingRepo: &fakeForwardingRepo{
+				account: domain.Account{
+					ID:          5,
+					Email:       origEmail,
+					MailboxType: domain.MailboxTypeICloud,
+					Enabled:     true,
+				},
+			},
+			hasAccountSess: true,
+			accountSess: domain.AppleWebSession{
+				AccountID:     5,
+				AppleID:       origEmail,
+				Region:        string(apple.RegionGlobal),
+				Authenticated: true,
+				Ciphertext:    string(rawAcctSess),
+			},
+		}
+		client := &zeroAlias26115WebClient{
+			fakeForwardingWebClient: &fakeForwardingWebClient{},
+			listAccountAliasesFn: func(_ context.Context, s apple.AccountSession) (apple.ListResult, apple.AccountSession, error) {
+				return apple.ListResult{
+					SelectedForwardTo: "",
+					ForwardToEmails:   []string{origEmail, icloudEmail},
+				}, s, nil
+			},
+			createAccountAliasFn: func(_ context.Context, s apple.AccountSession, label, _ string) (apple.Alias, apple.AccountSession, error) {
+				return apple.Alias{
+					HME:            firstAlias,
+					AnonymousID:    "anon-acct",
+					Label:          label,
+					Origin:         "APPLE_ACCOUNT",
+					ForwardToEmail: origEmail,
+					IsActive:       true,
+				}, s, nil
+			},
+			getAccountAliasFn: func(_ context.Context, s apple.AccountSession, a apple.Alias) (apple.Alias, apple.AccountSession, error) {
+				a.ForwardToEmail = origEmail
+				a.IsActive = true
+				return a, s, nil
+			},
+		}
+		svc, err := New(repo, plainSessionCipher{}, client, stubLocker{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.now = func() time.Time { return now }
+
+		created, err := svc.ProbeAliasWithChannel(ctx, 5, "auto")
+		if err != nil {
+			t.Fatalf("apple_account zero-alias probe failed: %v", err)
+		}
+		if !created.Enabled || created.Address != firstAlias {
+			t.Fatalf("unexpected created alias: %+v", created)
 		}
 	})
 }

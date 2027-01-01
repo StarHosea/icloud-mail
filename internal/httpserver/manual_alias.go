@@ -159,6 +159,17 @@ func (s *Server) adminAPICreateAppleAlias(c *gin.Context) {
 	writeAdminAPIData(c, http.StatusCreated, gin.H{"alias": dto})
 }
 
+func isGenericAccountCreation412(err error) bool {
+	if !errors.Is(err, hmesync.ErrCreationNotAllowed) && !errors.Is(err, apple.ErrCreationNotAllowed) {
+		return false
+	}
+	var upstream *apple.Error
+	if !errors.As(err, &upstream) || upstream == nil || upstream.StatusCode != http.StatusPreconditionFailed {
+		return false
+	}
+	return upstream.AccountFailure == nil || upstream.AccountFailure.Evidence == "account_creation_rejected"
+}
+
 // probeAliasWithSessionRecovery handles user-triggered manual/batch alias
 // creation when Native-First idle policies let short-lived Apple Account/Web
 // sessions expire: under "auto" it first falls back to an already-authenticated
@@ -175,6 +186,23 @@ func (s *Server) probeAliasWithSessionRecovery(ctx context.Context, creator manu
 		(errors.As(err, &pending) && pending.PendingConfirmation()) ||
 		(errors.As(err, &uncertain) && uncertain.RemoteSideEffectPossible())
 	if ambiguous || ctx.Err() != nil {
+		return alias, err
+	}
+	if (channel == "" || channel == "auto") && isGenericAccountCreation412(err) {
+		connSvc, hasConn := s.hmeSyncSnapshot().(hmeConnectionService)
+		if hasConn {
+			if info, infoErr := connSvc.GetHMEConnection(ctx, accountID); infoErr == nil {
+				if info.Channels.ICloudWeb.Status != hmesync.StatusAuthenticated && (info.AutoConnectCapable || info.LocalDeviceReady) {
+					reconnCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+					reconnInfo, _ := connSvc.RequestHMEConnection(reconnCtx, 0, accountID, domain.HMEIntentManage)
+					cancel()
+					info = reconnInfo
+				}
+				if info.Channels.ICloudWeb.Status == hmesync.StatusAuthenticated {
+					return creator.ProbeAliasWithChannel(ctx, accountID, domain.AutoLoginChannelICloudWeb)
+				}
+			}
+		}
 		return alias, err
 	}
 	if !errors.Is(err, hmesync.ErrSessionExpired) && !errors.Is(err, hmesync.ErrLoginRequired) {

@@ -1635,10 +1635,16 @@ func (s *Service) ProbeAliasWithChannel(ctx context.Context, accountID int64, ch
 
 func (s *Service) createAliasWithChannel(ctx context.Context, accountID int64, channel string, probe bool) (createdAlias domain.Alias, resultErr error) {
 	afterCreate := s.pendingFirstAliasForwarding(ctx, accountID)
-	createdAlias, resultErr = s.createAliasOnChannel(ctx, accountID, channel, probe)
+	runCtx, promo := withFirstAliasForwardPromo(ctx)
+	createdAlias, resultErr = s.createAliasOnChannel(runCtx, accountID, channel, probe)
 	// Creation and forwarding acquire the same operation and account locks.
-	if resultErr == nil && afterCreate != nil {
-		afterCreate(createdAlias)
+	if resultErr == nil {
+		if afterCreate == nil && promo.promoted {
+			afterCreate = s.pendingFirstAliasForwarding(ctx, accountID)
+		}
+		if afterCreate != nil {
+			afterCreate(createdAlias)
+		}
 	}
 	return createdAlias, resultErr
 }

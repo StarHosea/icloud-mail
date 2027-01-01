@@ -2,10 +2,12 @@ package httpserver
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
 
+	"icloud-api/internal/apple"
 	"icloud-api/internal/domain"
 	"icloud-api/internal/hmesync"
 )
@@ -115,6 +117,82 @@ func TestProbeAliasWithSessionRecovery(t *testing.T) {
 		}
 		if got.ID != 100 || attempts != 2 || stub.reconnCalls != 1 {
 			t.Fatalf("unexpected state: alias=%+v attempts=%d reconnCalls=%d", got, attempts, stub.reconnCalls)
+		}
+	})
+
+	t.Run("auto_generic_412_falls_back_to_icloud_web", func(t *testing.T) {
+		var channels []string
+		generic412 := &apple.Error{
+			Op:         "account generate",
+			Kind:       apple.ErrCreationNotAllowed,
+			StatusCode: http.StatusPreconditionFailed,
+			AccountFailure: &apple.AccountFailureDiagnostics{
+				UpstreamStatus: http.StatusPreconditionFailed,
+				Category:       "creation_not_allowed",
+				Evidence:       "account_creation_rejected",
+			},
+		}
+		stub := &recoveryStubHME{
+			info: domain.HMEConnectionInfo{
+				AccountID: 17,
+				State:     "ready",
+				Channels: domain.HMEConnectionChannels{
+					AppleAccount: domain.HMEAppleAccountConnection{Status: hmesync.StatusAuthenticated},
+					ICloudWeb:    domain.HMEICloudWebConnection{Status: hmesync.StatusAuthenticated},
+				},
+			},
+			probeFn: func(_ context.Context, accountID int64, channel string) (domain.Alias, error) {
+				channels = append(channels, channel)
+				if channel == "auto" {
+					return domain.Alias{}, generic412
+				}
+				return domain.Alias{ID: 101, AccountID: accountID, Address: "web412@icloud.com", Enabled: true}, nil
+			},
+		}
+		s := &Server{hmeSync: stub}
+
+		got, err := s.probeAliasWithSessionRecovery(context.Background(), stub, 17, "auto")
+		if err != nil {
+			t.Fatalf("expected web fallback on generic 412, got err=%v", err)
+		}
+		if got.ID != 101 || len(channels) != 2 || channels[0] != "auto" || channels[1] != domain.AutoLoginChannelICloudWeb {
+			t.Fatalf("unexpected result: alias=%+v channels=%v", got, channels)
+		}
+	})
+
+	t.Run("auto_entitlement_412_does_not_fallback", func(t *testing.T) {
+		var channels []string
+		entitlement412 := &apple.Error{
+			Op:         "account generate",
+			Kind:       apple.ErrCreationNotAllowed,
+			StatusCode: http.StatusPreconditionFailed,
+			AccountFailure: &apple.AccountFailureDiagnostics{
+				UpstreamStatus: http.StatusPreconditionFailed,
+				Category:       "entitlement",
+				Evidence:       "icloud_plus_required",
+			},
+		}
+		stub := &recoveryStubHME{
+			info: domain.HMEConnectionInfo{
+				AccountID: 17,
+				State:     "ready",
+				Channels: domain.HMEConnectionChannels{
+					AppleAccount: domain.HMEAppleAccountConnection{Status: hmesync.StatusAuthenticated},
+					ICloudWeb:    domain.HMEICloudWebConnection{Status: hmesync.StatusAuthenticated},
+				},
+			},
+			probeFn: func(_ context.Context, _ int64, channel string) (domain.Alias, error) {
+				channels = append(channels, channel)
+				return domain.Alias{}, entitlement412
+			},
+		}
+		s := &Server{hmeSync: stub}
+
+		if _, err := s.probeAliasWithSessionRecovery(context.Background(), stub, 17, "auto"); err == nil {
+			t.Fatal("expected entitlement 412 to propagate without fallback")
+		}
+		if len(channels) != 1 || channels[0] != "auto" {
+			t.Fatalf("expected no fallback on entitlement 412, got channels=%v", channels)
 		}
 	})
 }

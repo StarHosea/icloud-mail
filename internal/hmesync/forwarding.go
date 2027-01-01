@@ -483,6 +483,104 @@ func (s *Service) selectInitialForwardingTarget(ctx context.Context, account dom
 	return ""
 }
 
+type firstAliasForwardPromoKey struct{}
+
+type firstAliasForwardPromo struct {
+	promoted bool
+}
+
+func withFirstAliasForwardPromo(ctx context.Context) (context.Context, *firstAliasForwardPromo) {
+	p := &firstAliasForwardPromo{}
+	return context.WithValue(ctx, firstAliasForwardPromoKey{}, p), p
+}
+
+func isUninitializedHMEProfile26115(err error) bool {
+	var upstream *apple.Error
+	return errors.As(err, &upstream) && upstream != nil && strings.TrimSpace(upstream.ServiceCode) == "-26115"
+}
+
+func (s *Service) desiredZeroAliasForwardTarget(ctx context.Context, account domain.Account, candidates []string) string {
+	if len(candidates) > 0 {
+		return s.selectInitialForwardingTarget(ctx, account, candidates)
+	}
+	if repo, ok := s.repo.(interface {
+		GetMailSetupProgress(context.Context, domain.Account) (store.MailSetupProgress, error)
+	}); ok {
+		if progress, err := repo.GetMailSetupProgress(ctx, account); err == nil {
+			if target := domain.NormalizeEmail(progress.TargetEmail); target != "" && strings.Contains(target, "@") {
+				return target
+			}
+			if strings.EqualFold(progress.State, "ready") {
+				if icloud := domain.NormalizeEmail(progress.CandidateEmail); icloud != "" && strings.Contains(icloud, "@") {
+					return icloud
+				}
+			}
+		}
+	}
+	if repo, ok := s.repo.(hmeForwardingSnapshotReader); ok {
+		if snap, err := repo.GetHMEForwardingSnapshot(ctx, account.ID, store.HMEForwardingIdentityDigest(account)); err == nil && snap.Known {
+			if target := domain.NormalizeEmail(snap.SelectedForwardTo); target != "" && strings.Contains(target, "@") {
+				return target
+			}
+		}
+	}
+	return domain.NormalizeEmail(account.Email)
+}
+
+func (s *Service) allowedZeroAliasForwardTarget(ctx context.Context, account domain.Account, actual, desired string, candidates []string) bool {
+	actual = domain.NormalizeEmail(actual)
+	if actual == "" || !strings.Contains(actual, "@") {
+		return false
+	}
+	if sameEmail(actual, desired) ||
+		sameEmail(actual, account.Email) ||
+		sameEmail(actual, account.LoginID()) ||
+		(strings.Contains(account.IMAPUsername, "@") && sameEmail(actual, account.IMAPUsername)) ||
+		containsForwardingCandidate(candidates, actual) {
+		return true
+	}
+	if repo, ok := s.repo.(interface {
+		GetMailSetupProgress(context.Context, domain.Account) (store.MailSetupProgress, error)
+	}); ok {
+		if progress, err := repo.GetMailSetupProgress(ctx, account); err == nil {
+			if sameEmail(actual, progress.TargetEmail) || (strings.EqualFold(progress.State, "ready") && sameEmail(actual, progress.CandidateEmail)) {
+				return true
+			}
+		}
+	}
+	if repo, ok := s.repo.(hmeForwardingSnapshotReader); ok {
+		if snap, err := repo.GetHMEForwardingSnapshot(ctx, account.ID, store.HMEForwardingIdentityDigest(account)); err == nil && snap.Known {
+			if sameEmail(actual, snap.SelectedForwardTo) || containsForwardingCandidate(snap.ForwardToEmails, actual) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) promotePendingMailForwardToFirstAlias(ctx context.Context, account domain.Account) {
+	repo, ok := s.repo.(interface {
+		GetMailSetupProgress(context.Context, domain.Account) (store.MailSetupProgress, error)
+		FinishMailForwardIntent(context.Context, domain.Account, string, string) (bool, error)
+	})
+	if !ok {
+		return
+	}
+	progress, err := repo.GetMailSetupProgress(ctx, account)
+	if err != nil || progress.ForwardStatus != "pending" ||
+		strings.TrimSpace(progress.ForwardID) == "" || domain.NormalizeEmail(progress.TargetEmail) == "" {
+		return
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), autoCreatePersistTimeout)
+	defer cancel()
+	changed, finErr := repo.FinishMailForwardIntent(persistCtx, account, progress.ForwardID, "pending_first_alias")
+	if finErr == nil && changed {
+		if promo, _ := ctx.Value(firstAliasForwardPromoKey{}).(*firstAliasForwardPromo); promo != nil {
+			promo.promoted = true
+		}
+	}
+}
+
 // UpdateAccountForwardTo never replays a potentially accepted write.
 func (s *Service) UpdateAccountForwardTo(ctx context.Context, id int64, target string) error {
 	target = domain.NormalizeEmail(target)

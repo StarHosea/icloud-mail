@@ -290,13 +290,15 @@ type aliasCreationRun struct {
 	hasPendingConfirmation bool
 	hasIntent              bool
 
-	record        domain.AppleWebSession
-	validated     apple.Session
-	listedSession apple.Session
-	trustedDSID   string
-	listedAt      time.Time
-	settings      apple.ListResult
-	forwardTarget string
+	record                  domain.AppleWebSession
+	validated               apple.Session
+	listedSession           apple.Session
+	trustedDSID             string
+	listedAt                time.Time
+	settings                apple.ListResult
+	forwardTarget           string
+	uninitializedForwarding bool
+	desiredInitialForward   string
 }
 
 func (r *aliasCreationRun) reportProgress(ctx context.Context, phase domain.AliasCreationPhase, percent, attempt int) {
@@ -480,6 +482,58 @@ func (r *aliasCreationRun) publishAlias(
 	return saved, publishErr
 }
 
+func (r *aliasCreationRun) matchesConfirmedForwardTarget(ctx context.Context, forwardToEmail string, candidates []string) bool {
+	if !r.uninitializedForwarding {
+		return sameEmail(forwardToEmail, r.forwardTarget)
+	}
+	if len(candidates) == 0 {
+		candidates = r.settings.ForwardToEmails
+	}
+	return r.s.allowedZeroAliasForwardTarget(ctx, r.account, forwardToEmail, r.desiredInitialForward, candidates)
+}
+
+func (r *aliasCreationRun) reconcilePostFirstAliasWebForwarding(ctx context.Context, session apple.Session) {
+	if r.accountOnly || !r.uninitializedForwarding || r.desiredInitialForward == "" {
+		return
+	}
+	updater, ok := r.s.client.(ForwardingTargetUpdater)
+	if !ok {
+		return
+	}
+	if len(r.settings.ForwardToEmails) > 0 && !containsForwardingCandidate(r.settings.ForwardToEmails, r.desiredInitialForward) {
+		return
+	}
+	postAppleCtx, cancel := context.WithTimeout(context.WithoutCancel(r.appleCtx), autoCreateRecoveryTimeout)
+	defer cancel()
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), autoCreatePersistTimeout)
+	defer cancelPersist()
+	updatedSess, upErr := updater.UpdateForwardTo(postAppleCtx, session, r.desiredInitialForward)
+	if hasAppleSessionState(updatedSess) {
+		_ = r.checkpointReturnedSession(persistCtx, &updatedSess, session.Region)
+		session = updatedSess
+	}
+	if upErr != nil {
+		return
+	}
+	verified, verifiedSess, listErr := r.s.client.ListAliases(postAppleCtx, session)
+	if hasAppleSessionState(verifiedSess) {
+		_ = r.checkpointReturnedSession(persistCtx, &verifiedSess, session.Region)
+	}
+	if listErr != nil || !sameEmail(confirmedForwardingTarget(verified), r.desiredInitialForward) {
+		return
+	}
+	if len(verified.ForwardToEmails) == 0 && len(r.settings.ForwardToEmails) > 0 {
+		verified.ForwardToEmails = r.settings.ForwardToEmails
+	}
+	verified.SelectedForwardTo = r.desiredInitialForward
+	_ = r.s.locker.WithAccountLock(persistCtx, r.accountID, func() error {
+		if err := r.s.verifyAliasAccountIdentity(persistCtx, r.account); err != nil {
+			return err
+		}
+		return r.s.saveSyncForwardingSnapshot(persistCtx, r.account, syncDirectory{list: verified, web: verifiedSess})
+	})
+}
+
 func (r *aliasCreationRun) confirmPendingAlias(
 	opCtx context.Context,
 	pending domain.Alias,
@@ -500,7 +554,7 @@ func (r *aliasCreationRun) confirmPendingAlias(
 		return domain.Alias{}, wrapError(CodeAliasConfirmationPending, ErrAliasConfirmationPending,
 			errors.New("Apple returned an inactive pending alias"))
 	}
-	if !sameEmail(confirmed.ForwardToEmail, r.forwardTarget) {
+	if !r.matchesConfirmedForwardTarget(opCtx, confirmed.ForwardToEmail, r.settings.ForwardToEmails) {
 		return domain.Alias{}, wrapError(CodeAccountMismatch, ErrAccountMismatch, nil)
 	}
 	sessionRecord, err := r.creationSessionRecord(opCtx, returned)
@@ -526,6 +580,8 @@ func (r *aliasCreationRun) confirmPendingAlias(
 		} else {
 			confirmErr = wrapPersistenceError(confirmErr)
 		}
+	} else if r.uninitializedForwarding && !r.accountOnly && r.desiredInitialForward != "" && !sameEmail(confirmed.ForwardToEmail, r.desiredInitialForward) {
+		r.reconcilePostFirstAliasWebForwarding(opCtx, returned)
 	}
 	return saved, confirmErr
 }
@@ -1009,17 +1065,26 @@ func (r *aliasCreationRun) ensureInitialForwarding(ctx context.Context) error {
 		return forwardingErr
 	}
 	if r.accountOnly {
-		if r.requestedChannel != "auto" || r.probe || r.hasPendingConfirmation || r.hasIntent {
-			return forwardingErr
+		if r.requestedChannel == "auto" && !r.probe && !r.hasPendingConfirmation && !r.hasIntent {
+			if fallback, list, fallbackErr := r.s.prepareWebCreationFallback(r.appleCtx, r.account, "", false); fallbackErr == nil {
+				r.useWebCreation(fallback)
+				r.settings = list
+				forwardingErr = validateAutoCreateForwardingTarget(r.settings, r.forwardTarget)
+				if !errors.Is(forwardingErr, ErrForwardingTargetMissing) {
+					return forwardingErr
+				}
+			}
 		}
-		fallback, list, fallbackErr := r.s.prepareWebCreationFallback(r.appleCtx, r.account, "", false)
-		if fallbackErr != nil {
-			return forwardingErr
-		}
-		r.useWebCreation(fallback)
-		r.settings = list
-		forwardingErr = validateAutoCreateForwardingTarget(r.settings, r.forwardTarget)
-		if !errors.Is(forwardingErr, ErrForwardingTargetMissing) {
+		if r.accountOnly {
+			if len(r.settings.Aliases) == 0 && domain.NormalizeEmail(r.settings.SelectedForwardTo) == "" {
+				r.uninitializedForwarding = true
+				r.desiredInitialForward = r.s.desiredZeroAliasForwardTarget(ctx, r.account, r.settings.ForwardToEmails)
+				if r.desiredInitialForward != "" {
+					r.forwardTarget = r.desiredInitialForward
+				}
+				r.s.promotePendingMailForwardToFirstAlias(ctx, r.account)
+				return nil
+			}
 			return forwardingErr
 		}
 	}
@@ -1059,6 +1124,13 @@ func (r *aliasCreationRun) ensureInitialForwarding(ctx context.Context) error {
 			return errors.Join(checkpointErr, mappedUpdateErr)
 		}
 		return checkpointErr
+	}
+	if isUninitializedHMEProfile26115(updateErr) {
+		r.listedSession = updatedForwardingSession
+		r.uninitializedForwarding = true
+		r.desiredInitialForward = domain.NormalizeEmail(initTarget)
+		r.s.promotePendingMailForwardToFirstAlias(ctx, r.account)
+		return nil
 	}
 	if mappedUpdateErr != nil && !errors.Is(mappedUpdateErr, ErrUpstream) &&
 		!errors.Is(mappedUpdateErr, context.Canceled) &&
@@ -1180,12 +1252,32 @@ func (r *aliasCreationRun) reserveAndConfirmAlias(ctx context.Context) (domain.A
 
 	var webCleanupErr error
 	if created.HME == "" && created.AnonymousID == "" && r.canTryWebCreation(createErr) {
+		fallbackTarget := r.forwardTarget
+		if r.uninitializedForwarding {
+			fallbackTarget = ""
+		}
 		if isoErr := r.s.checkScheduledSelfHealIsolation(ctx, r.accountID, r.probe); isoErr != nil {
 			createErr = isoErr
-		} else if fallback, list, fallbackErr := r.s.prepareWebCreationFallback(r.appleCtx, r.account, r.forwardTarget, false); fallbackErr == nil {
+		} else if fallback, list, fallbackErr := r.s.prepareWebCreationFallback(r.appleCtx, r.account, fallbackTarget, false); fallbackErr == nil {
 			if updated.Account != nil {
 				if err := r.checkpointSession(ctx, updated); err != nil {
 					return domain.Alias{}, errors.Join(wrapPersistenceError(err), createErr)
+				}
+			}
+			if r.uninitializedForwarding {
+				if selected := domain.NormalizeEmail(list.SelectedForwardTo); selected != "" {
+					if !r.s.allowedZeroAliasForwardTarget(ctx, r.account, selected, r.desiredInitialForward, list.ForwardToEmails) {
+						return domain.Alias{}, wrapError(CodeAccountMismatch, ErrAccountMismatch, nil)
+					}
+					r.forwardTarget = selected
+					r.uninitializedForwarding = false
+				} else if len(list.Aliases) == 0 {
+					r.desiredInitialForward = r.s.desiredZeroAliasForwardTarget(ctx, r.account, list.ForwardToEmails)
+					if r.desiredInitialForward != "" {
+						r.forwardTarget = r.desiredInitialForward
+					}
+				} else {
+					return domain.Alias{}, wrapError(CodeForwardingTargetMissing, ErrForwardingTargetMissing, nil)
 				}
 			}
 			r.useWebCreation(fallback)
@@ -1373,7 +1465,7 @@ func (r *aliasCreationRun) reserveAndConfirmAlias(ctx context.Context) (domain.A
 				errors.New("Apple returned an inactive reserved alias"),
 			)
 		}
-		if !sameEmail(created.ForwardToEmail, r.forwardTarget) {
+		if !r.matchesConfirmedForwardTarget(ctx, created.ForwardToEmail, r.settings.ForwardToEmails) {
 			r.reportProgress(ctx, domain.AliasCreationPhaseConfirming, autoCreateConfirmingPercent, 1)
 			return domain.Alias{}, wrapError(CodeAccountMismatch, ErrAccountMismatch, nil)
 		}
@@ -1440,6 +1532,9 @@ func (r *aliasCreationRun) pollAliasConfirmation(
 		}
 
 		if listErr == nil {
+			if len(confirmed.ForwardToEmails) > 0 {
+				r.settings.ForwardToEmails = confirmed.ForwardToEmails
+			}
 			if confirmedAlias, found := findAppleAlias(confirmed.Aliases, address); found {
 				saved, confirmErr := r.confirmPendingAlias(ctx, provisional, confirmedAlias, confirmationSession, attempt)
 				if confirmErr != nil && confirmationCause != nil &&
