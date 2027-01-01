@@ -503,6 +503,8 @@ func run() error {
 	}
 	netproxy.SetAccountDialFailureHandler(web.ProxyFailureHandler(workerContext))
 	defer netproxy.SetAccountDialFailureHandler(nil)
+	netproxy.SetAccountDialFailoverHandler(web.ProxyFailoverHandler(workerContext))
+	defer netproxy.SetAccountDialFailoverHandler(nil)
 	if cfg.DeviceRuntimeMode != "remote" {
 		if err := familyService.StartRuntime(workerContext); err != nil {
 			return fmt.Errorf("启动 Apple 设备运行服务: %w", err)

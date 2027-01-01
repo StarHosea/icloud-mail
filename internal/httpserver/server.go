@@ -100,6 +100,7 @@ type Server struct {
 
 	proxyPoolChecks         proxyPoolChecks
 	proxySwitches           sync.Map
+	proxySwitchFlights      sync.Map
 	poolRefreshMu           sync.Mutex
 	poolRefresh             poolRefreshHealth
 	manualAliasMu           sync.Mutex

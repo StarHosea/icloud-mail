@@ -1077,3 +1077,40 @@ func TestSidecarReportsOnlyProxyDialErrors(t *testing.T) {
 		t.Fatalf("received %d proxy failures", calls)
 	}
 }
+
+func TestSidecarProxyDialFailoverRetriesWithNewProxyURL(t *testing.T) {
+	var seenProxies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ProxyURL string `json:"proxy_url"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenProxies = append(seenProxies, body.ProxyURL)
+		if body.ProxyURL == "socks5://bad.example.com:1080" {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "socks5_connect_rejected"})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	failovers := 0
+	client := (&DeviceSidecarClient{baseURL: srv.URL, client: srv.Client(), timeout: time.Second}).WithDeviceOptions(SidecarDeviceOptions{
+		ProxyURL: "socks5://bad.example.com:1080",
+		OnProxyDialFailover: func(context.Context) (string, bool) {
+			failovers++
+			return "socks5://good.example.com:1080", true
+		},
+	})
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := client.doJSONLimited(context.Background(), http.MethodPost, "/v1/test", map[string]any{"ping": true, "proxy_url": "socks5://bad.example.com:1080"}, &out, 1024); err != nil {
+		t.Fatalf("expected sidecar failover retry to succeed, got err=%v", err)
+	}
+	if !out.OK || failovers != 1 || len(seenProxies) != 2 || seenProxies[0] != "socks5://bad.example.com:1080" || seenProxies[1] != "socks5://good.example.com:1080" {
+		t.Fatalf("unexpected failover trace: ok=%v failovers=%d seen=%v", out.OK, failovers, seenProxies)
+	}
+}

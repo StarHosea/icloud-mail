@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -141,17 +142,46 @@ func (s *Server) adminProxyPool(c *gin.Context) {
 
 // No Apple authentication or mail data is sent by the connectivity check.
 func (s *Server) verifyPoolSpare(ctx context.Context, id int64) bool {
+	_, ok := s.verifyPoolSpareForTarget(ctx, id, "")
+	return ok
+}
+
+func (s *Server) verifyPoolSpareForTarget(ctx context.Context, id int64, targetAddress string) (string, bool) {
 	raw, err := s.store.PoolProbeEndpoint(ctx, id)
+	if err != nil {
+		return "", false
+	}
+	proxy := netproxy.Config{Endpoint: raw}
+	baseOK := poolTLSReachable(ctx, proxy)
+	if ctx.Err() != nil {
+		return "", false
+	}
+	failures, err := s.store.RecordPoolProbe(ctx, id, baseOK)
+	if err != nil || failures != 0 || !baseOK {
+		return "", false
+	}
+	if strings.TrimSpace(targetAddress) != "" && !poolTargetReachable(ctx, proxy, targetAddress) {
+		return "", false
+	}
+	return raw, true
+}
+
+func poolTargetReachable(ctx context.Context, proxy netproxy.Config, targetAddress string) bool {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(targetAddress))
+	if err != nil || host == "" || strings.EqualFold(host, "www.icloud.com") {
+		return true
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	conn, err := proxy.DialContext(probe, "tcp", net.JoinHostPort(host, port))
 	if err != nil {
 		return false
 	}
-	proxy := netproxy.Config{Endpoint: raw}
-	ok := poolTLSReachable(ctx, proxy)
-	if ctx.Err() != nil {
-		return false
+	defer conn.Close()
+	if port == "443" {
+		return tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}).HandshakeContext(probe) == nil
 	}
-	failures, err := s.store.RecordPoolProbe(ctx, id, ok)
-	return err == nil && failures == 0
+	return true
 }
 
 func poolTLSReachable(ctx context.Context, proxy netproxy.Config) bool {
@@ -313,10 +343,71 @@ func (s *Server) ProxyFailureHandler(parent context.Context) netproxy.AccountDia
 	}
 }
 
+type proxySwitchFlight struct {
+	done chan struct{}
+	cfg  netproxy.Config
+	ok   bool
+}
+
+// ProxyFailoverHandler synchronously switches a failing account proxy to the
+// next verified spare that can reach targetAddress (without acquiring the
+// in-memory account lock, relying on Postgres FOR UPDATE so callers holding
+// the account lock never deadlock).
+func (s *Server) ProxyFailoverHandler(parent context.Context) netproxy.AccountDialFailover {
+	return func(ctx context.Context, accountID, revision int64, key, targetAddress string) (netproxy.Config, bool) {
+		if parent.Err() != nil || ctx.Err() != nil {
+			return netproxy.Config{}, false
+		}
+		route := [2]int64{accountID, revision}
+		flight := &proxySwitchFlight{done: make(chan struct{})}
+		if existing, loaded := s.proxySwitchFlights.LoadOrStore(route, flight); loaded {
+			shared := existing.(*proxySwitchFlight)
+			select {
+			case <-shared.done:
+				return shared.cfg, shared.ok
+			case <-ctx.Done():
+				return netproxy.Config{}, false
+			}
+		}
+		defer func() {
+			close(flight.done)
+			s.proxySwitchFlights.Delete(route)
+		}()
+		switchCtx, cancel := context.WithTimeout(parent, 45*time.Second)
+		defer cancel()
+		id, err := s.store.RecordAccountDialFailure(switchCtx, accountID, revision, key)
+		if err == nil && id == 0 {
+			if ep, curRev, ok, curErr := s.store.CurrentAccountProxyEndpoint(switchCtx, accountID); curErr == nil && ok && curRev > revision {
+				flight.cfg = netproxy.AccountConfig(ep, "", accountID, curRev)
+				flight.ok = true
+				return flight.cfg, true
+			}
+		}
+		if err == nil && id != 0 {
+			nextCfg, switchErr := s.switchPoolProxyWithTarget(switchCtx, id, accountID, revision, false, targetAddress, false)
+			if switchErr == nil && strings.TrimSpace(nextCfg.Endpoint) != "" {
+				flight.cfg = nextCfg
+				flight.ok = true
+				return nextCfg, true
+			}
+			err = switchErr
+		}
+		if err != nil && s.logger != nil {
+			s.logger.Warn("代理切换未完成，保留当前配置", "account_id", accountID, "proxy_id", id, "target", targetAddress)
+		}
+		return netproxy.Config{}, false
+	}
+}
+
 func (s *Server) switchPoolProxy(ctx context.Context, id, accountID, revision int64, remove bool) error {
+	_, err := s.switchPoolProxyWithTarget(ctx, id, accountID, revision, remove, "", true)
+	return err
+}
+
+func (s *Server) switchPoolProxyWithTarget(ctx context.Context, id, accountID, revision int64, remove bool, targetAddress string, takeAccountLock bool) (netproxy.Config, error) {
 	items, err := s.store.ListProxyPool(ctx)
 	if err != nil {
-		return err
+		return netproxy.Config{}, err
 	}
 	var p store.ProxyPoolItem
 	var spares, retry []store.ProxyPoolItem
@@ -333,26 +424,31 @@ func (s *Server) switchPoolProxy(ctx context.Context, id, accountID, revision in
 	}
 	if p.AccountID != accountID || !p.Enabled || (p.Risk != "" && p.Risk != "network") ||
 		(!remove && (p.Revision != revision || p.Failures == 0)) {
-		return store.ErrInvalidAccountProxy
+		return netproxy.Config{}, store.ErrInvalidAccountProxy
 	}
 	loc, err := s.store.AccountProxyLocation(ctx, accountID)
 	if err != nil {
-		return err
+		return netproxy.Config{}, err
+	}
+	effectiveTarget := strings.TrimSpace(targetAddress)
+	if effectiveTarget == "" && strings.EqualFold(loc.Country, "CN") {
+		effectiveTarget = "setup.icloud.com.cn:443"
 	}
 	candidates := append(spares, retry...)
 	slices.SortStableFunc(candidates, func(a, b store.ProxyPoolItem) int { return loc.Rank(a.Country) - loc.Rank(b.Country) })
 	for _, spare := range candidates {
 		candidate := spare.ID
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return netproxy.Config{}, ctx.Err()
 		}
 		if s.familyService.IsPanicStopActive(ctx) {
-			return store.ErrInvalidAccountProxy
+			return netproxy.Config{}, store.ErrInvalidAccountProxy
 		}
-		if !s.verifyPoolSpare(ctx, candidate) {
+		rawEndpoint, ok := s.verifyPoolSpareForTarget(ctx, candidate, effectiveTarget)
+		if !ok {
 			continue
 		}
-		err = s.withAccountLock(ctx, accountID, func() error {
+		swap := func() error {
 			if s.familyService.IsPanicStopActive(ctx) {
 				return store.ErrInvalidAccountProxy
 			}
@@ -360,23 +456,42 @@ func (s *Server) switchPoolProxy(ctx context.Context, id, accountID, revision in
 				return s.store.ReplaceAndDeleteProxy(ctx, p, candidate)
 			}
 			return s.store.ReplaceFailedProxy(ctx, p, candidate)
-		})
+		}
+		if takeAccountLock {
+			err = s.withAccountLock(ctx, accountID, swap)
+		} else {
+			err = swap()
+		}
 		if errors.Is(err, store.ErrProxyPoolEmpty) {
 			continue
 		}
 		if err != nil {
-			return err
+			return netproxy.Config{}, err
 		}
-		if evictor, ok := s.hmeSyncSnapshot().(interface{ EvictAccountTransport(int64) }); ok {
-			evictor.EvictAccountTransport(p.AccountID)
+		newRev := p.Revision + 1
+		if _, curRev, okRev, curErr := s.store.CurrentAccountProxyEndpoint(ctx, accountID); curErr == nil && okRev && curRev > p.Revision {
+			newRev = curRev
 		}
-		s.familyService.EvictAccountTransport(p.AccountID)
-		if err := s.evictAccountRuntime(ctx, p.AccountID); err != nil {
-			s.logger.Warn("代理切换后设备连接交接未完成", "account_id", p.AccountID)
+		nextCfg := netproxy.AccountConfig(rawEndpoint, "", accountID, newRev)
+		postSwitch := func() {
+			if evictor, ok := s.hmeSyncSnapshot().(interface{ EvictAccountTransport(int64) }); ok {
+				evictor.EvictAccountTransport(p.AccountID)
+			}
+			s.familyService.EvictAccountTransport(p.AccountID)
+			evictCtx, evictCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer evictCancel()
+			if err := s.evictAccountRuntime(evictCtx, p.AccountID); err != nil {
+				s.logger.Warn("代理切换后设备连接交接未完成", "account_id", p.AccountID)
+			}
+			s.familyService.ProbeAccountProxyEgressAsync(p.AccountID)
 		}
-		s.familyService.ProbeAccountProxyEgressAsync(p.AccountID)
-		s.logger.Info("已切换至空闲代理", "account_id", accountID, "from_proxy_id", id, "proxy_id", candidate, "removed", remove)
-		return nil
+		if takeAccountLock {
+			postSwitch()
+		} else {
+			go postSwitch()
+		}
+		s.logger.Info("已切换至空闲代理", "account_id", accountID, "from_proxy_id", id, "proxy_id", candidate, "removed", remove, "target", effectiveTarget)
+		return nextCfg, nil
 	}
-	return store.ErrProxyPoolEmpty
+	return netproxy.Config{}, store.ErrProxyPoolEmpty
 }

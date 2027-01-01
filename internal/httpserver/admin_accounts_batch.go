@@ -305,6 +305,7 @@ func (s *Server) deleteAccountCoreWithDeadline(ctx context.Context, id int64, ba
 		cleanupFamily(cleanupCtx)
 		cleanupCancel()
 	} else if s.familyService != nil {
+		netproxy.ClearAccountRouteOverride(id)
 		s.familyService.EvictAccountTransport(id)
 		runtimeCtx, runtimeCancel := context.WithTimeout(baseCleanupCtx, 2*time.Second)
 		_ = s.familyService.EvictRuntimeAccount(runtimeCtx, id)

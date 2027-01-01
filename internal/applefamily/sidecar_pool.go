@@ -264,15 +264,28 @@ func (s *Service) MigrateSidecarAccount(ctx context.Context, accountID int64, no
 				return err
 			}
 			hwProfile := applenative.ResolveDeviceHardwareProfile(bundle.Identity)
+			activeProxy := proxy
 			target = target.WithDeviceOptions(applenative.SidecarDeviceOptions{
-				OnProxyDialFailure: proxy.ReportDialFailure,
-				ProxyURL:           proxyURL,
-				UpstreamProxyURL:   upstreamProxyURL,
-				UserAgent:          hwProfile.AKDUserAgent,
-				OSVersion:          hwProfile.OSVersion,
-				RequireProxy:       requireProxy,
-				IdentityVersion:    bundle.Identity.IdentityVersion,
-				MACAddress:         mac,
+				OnProxyDialFailure: activeProxy.ReportDialFailure,
+				OnProxyDialFailover: func(callCtx context.Context) (string, bool) {
+					nextCfg, ok := activeProxy.Failover(callCtx, "")
+					if !ok {
+						return "", false
+					}
+					nextURL, _, normErr := normalizeSidecarProxyChain(nextCfg)
+					if normErr != nil || strings.TrimSpace(nextURL) == "" {
+						return "", false
+					}
+					activeProxy = nextCfg
+					return nextURL, true
+				},
+				ProxyURL:         proxyURL,
+				UpstreamProxyURL: upstreamProxyURL,
+				UserAgent:        hwProfile.AKDUserAgent,
+				OSVersion:        hwProfile.OSVersion,
+				RequireProxy:     requireProxy,
+				IdentityVersion:  bundle.Identity.IdentityVersion,
+				MACAddress:       mac,
 			})
 			if _, err = target.GetHeaders(ctx, identifier, bundle.Identity.SerialNumber, token, applenative.ResolveDeviceHardwareProfile(bundle.Identity)); err != nil {
 				return err

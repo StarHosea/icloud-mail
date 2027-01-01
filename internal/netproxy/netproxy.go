@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -230,7 +231,18 @@ func (c Config) ForProbe() Config {
 
 type AccountDialFailure func(accountID, revision int64, poolKey string)
 
-var accountDialFailure atomic.Pointer[AccountDialFailure]
+// AccountDialFailover switches a failed account proxy to the next verified spare
+// in the pool (checking reachability to targetAddress when non-empty) and returns
+// the replacement Config so DialContext can retry immediately.
+type AccountDialFailover func(ctx context.Context, accountID, revision int64, poolKey, targetAddress string) (Config, bool)
+
+const maxAccountProxyFailoverAttempts = 3
+
+var (
+	accountDialFailure    atomic.Pointer[AccountDialFailure]
+	accountDialFailover   atomic.Pointer[AccountDialFailover]
+	accountRouteOverrides sync.Map // map[int64]Config
+)
 
 func SetAccountDialFailureHandler(handler AccountDialFailure) {
 	if handler == nil {
@@ -240,13 +252,127 @@ func SetAccountDialFailureHandler(handler AccountDialFailure) {
 	accountDialFailure.Store(&handler)
 }
 
-func (c Config) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := c.dialContext(ctx, network, address)
-	var failure *ConnectError
-	if errors.As(err, &failure) && failure.Hop == "endpoint" && !errors.Is(err, ErrBlockedAddress) && ctx.Err() != context.Canceled {
-		c.ReportDialFailure()
+func SetAccountDialFailoverHandler(handler AccountDialFailover) {
+	if handler == nil {
+		accountDialFailover.Store(nil)
+		return
 	}
-	return conn, err
+	accountDialFailover.Store(&handler)
+}
+
+// ClearAccountRouteOverride drops any cached automatic failover route for accountID
+// (e.g. after manual proxy edit or removal).
+func ClearAccountRouteOverride(accountID int64) {
+	if accountID > 0 {
+		accountRouteOverrides.Delete(accountID)
+	}
+}
+
+// ResetAccountRouteOverrides clears all cached failover routes (for tests).
+func ResetAccountRouteOverrides() {
+	accountRouteOverrides.Range(func(key, _ any) bool {
+		accountRouteOverrides.Delete(key)
+		return true
+	})
+}
+
+func recordAccountRouteOverride(cfg Config) {
+	if cfg.accountID <= 0 || cfg.revision <= 0 || strings.TrimSpace(cfg.Endpoint) == "" || cfg.Upstream != "" {
+		return
+	}
+	stored := AccountConfig(cfg.Endpoint, "", cfg.accountID, cfg.revision)
+	if existing, loaded := accountRouteOverrides.Load(cfg.accountID); loaded {
+		if prev := existing.(Config); prev.revision >= stored.revision {
+			return
+		}
+	}
+	accountRouteOverrides.Store(cfg.accountID, stored)
+}
+
+func (c Config) resolveActiveRoute() Config {
+	if c.accountID <= 0 || c.revision <= 0 || c.Upstream != "" {
+		return c
+	}
+	existing, ok := accountRouteOverrides.Load(c.accountID)
+	if !ok {
+		return c
+	}
+	override := existing.(Config)
+	if override.revision > c.revision && strings.TrimSpace(override.Endpoint) != "" {
+		override.TLSConfig = c.TLSConfig
+		override.Policy = c.Policy
+		return override
+	}
+	if c.revision > override.revision {
+		accountRouteOverrides.Delete(c.accountID)
+	}
+	return c
+}
+
+// Failover requests an immediate pool switch for a saved single-hop account proxy
+// and records the replacement route so subsequent dials reuse it.
+func (c Config) Failover(ctx context.Context, targetAddress string) (Config, bool) {
+	active := c.resolveActiveRoute()
+	if active.accountID <= 0 || active.revision <= 0 || active.Upstream != "" {
+		return Config{}, false
+	}
+	handler := accountDialFailover.Load()
+	if handler == nil {
+		active.ReportDialFailure()
+		return Config{}, false
+	}
+	ep, err := Parse(active.Endpoint)
+	if err != nil {
+		return Config{}, false
+	}
+	nextCfg, switched := (*handler)(ctx, active.accountID, active.revision, ep.PoolKey(), targetAddress)
+	if !switched || strings.TrimSpace(nextCfg.Endpoint) == "" {
+		return Config{}, false
+	}
+	if nextCfg.accountID <= 0 {
+		nextCfg.accountID = active.accountID
+	}
+	nextCfg.TLSConfig = c.TLSConfig
+	nextCfg.Policy = c.Policy
+	if nextCfg.revision > active.revision {
+		recordAccountRouteOverride(nextCfg)
+	}
+	return nextCfg, true
+}
+
+func (c Config) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	active := c.resolveActiveRoute()
+	conn, err := active.dialContext(ctx, network, address)
+	if err == nil {
+		return conn, nil
+	}
+	var failure *ConnectError
+	if !errors.As(err, &failure) || failure.Hop != "endpoint" || errors.Is(err, ErrBlockedAddress) || ctx.Err() == context.Canceled {
+		return nil, err
+	}
+	if accountDialFailover.Load() == nil || active.accountID <= 0 || active.revision <= 0 || active.Upstream != "" {
+		active.ReportDialFailure()
+		return nil, err
+	}
+	for attempt := 0; attempt < maxAccountProxyFailoverAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		nextCfg, switched := active.Failover(ctx, address)
+		if !switched {
+			return nil, err
+		}
+		active = nextCfg
+		conn, err = active.dialContext(ctx, network, address)
+		if err == nil {
+			return conn, nil
+		}
+		var nextFailure *ConnectError
+		if !errors.As(err, &nextFailure) || nextFailure.Hop != "endpoint" || errors.Is(err, ErrBlockedAddress) || ctx.Err() == context.Canceled {
+			return nil, err
+		}
+	}
+	return nil, err
 }
 
 // ReportDialFailure is also used by transports that dial via the device service.

@@ -44,15 +44,16 @@ type DeviceSidecarClient struct {
 
 // SidecarDeviceOptions describes one account; copies never mutate a pooled client.
 type SidecarDeviceOptions struct {
-	OnProxyDialFailure func() `json:"-"`
-	ProxyURL           string `json:"proxy_url,omitempty"`
-	UpstreamProxyURL   string `json:"upstream_proxy_url,omitempty"`
-	UserAgent          string `json:"user_agent,omitempty"`
-	OSVersion          string `json:"os_version,omitempty"`
-	RequireProxy       bool   `json:"require_proxy,omitempty"`
-	IdentityVersion    int    `json:"identity_version,omitempty"`
-	ProfileVersion     int    `json:"-"`
-	MACAddress         []byte `json:"-"`
+	OnProxyDialFailure  func()                                   `json:"-"`
+	OnProxyDialFailover func(ctx context.Context) (string, bool) `json:"-"`
+	ProxyURL            string                                   `json:"proxy_url,omitempty"`
+	UpstreamProxyURL    string                                   `json:"upstream_proxy_url,omitempty"`
+	UserAgent           string                                   `json:"user_agent,omitempty"`
+	OSVersion           string                                   `json:"os_version,omitempty"`
+	RequireProxy        bool                                     `json:"require_proxy,omitempty"`
+	IdentityVersion     int                                      `json:"identity_version,omitempty"`
+	ProfileVersion      int                                      `json:"-"`
+	MACAddress          []byte                                   `json:"-"`
 }
 
 type SidecarOperationTimeouts struct {
@@ -237,117 +238,154 @@ func (c *DeviceSidecarClient) doJSONLimited(ctx context.Context, method, path st
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	var raw []byte
-	if reqBody != nil {
-		var err error
-		raw, err = json.Marshal(reqBody)
-		if err != nil {
-			return ErrSidecarFailed
-		}
-		if method == http.MethodPost {
-			merged, mergeErr := c.mergeOptionalSidecarFields(path, raw)
-			if mergeErr != nil {
+	const maxSidecarProxyFailovers = 2
+	var activeOpts *SidecarDeviceOptions
+	if c.deviceOptions != nil {
+		copied := *c.deviceOptions
+		activeOpts = &copied
+	}
+	activeClient := c
+	if activeOpts != nil {
+		activeClient = c.WithDeviceOptions(*activeOpts)
+	}
+	for failoverAttempt := 0; ; failoverAttempt++ {
+		var raw []byte
+		if reqBody != nil {
+			var err error
+			raw, err = json.Marshal(reqBody)
+			if err != nil {
+				return ErrSidecarFailed
+			}
+			if method == http.MethodPost {
+				merged, mergeErr := activeClient.mergeOptionalSidecarFields(path, raw)
+				if mergeErr != nil {
+					clear(raw)
+					return ErrSidecarFailed
+				}
+				if merged != nil {
+					clear(raw)
+					raw = merged
+				}
+				if failoverAttempt > 0 && activeOpts != nil && activeOpts.ProxyURL != "" {
+					var obj map[string]any
+					if json.Unmarshal(raw, &obj) == nil && obj != nil {
+						obj["proxy_url"] = activeOpts.ProxyURL
+						if updated, updErr := json.Marshal(obj); updErr == nil {
+							clear(raw)
+							raw = updated
+						}
+					}
+				}
+			}
+			if len(raw) > sidecarSnapshotJSONMaxBytes {
 				clear(raw)
 				return ErrSidecarFailed
 			}
-			if merged != nil {
-				clear(raw)
-				raw = merged
+		}
+		idempotent := method == http.MethodGet || method == http.MethodHead
+		resp, err := doNativeWithTransientRetry(ctx, activeClient.client, idempotent, func() (*http.Request, error) {
+			var bodyReader io.Reader
+			if reqBody != nil {
+				bodyReader = bytes.NewReader(raw)
 			}
-		}
-		defer clear(raw)
-		if len(raw) > sidecarSnapshotJSONMaxBytes {
+			req, reqErr := http.NewRequestWithContext(ctx, method, activeClient.baseURL+path, bodyReader)
+			if reqErr != nil {
+				return nil, reqErr
+			}
+			if reqBody != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			if activeClient.token != "" {
+				req.Header.Set("X-Sidecar-Token", activeClient.token)
+			}
+			return req, nil
+		})
+		clear(raw)
+		if err != nil {
+			if errors.Is(err, errNativeRequestBuild) {
+				return ErrSidecarFailed
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if detail := sanitizeSidecarErrorDetail(err.Error()); detail != "" {
+				return fmt.Errorf("%w (transport: %s)", ErrSidecarFailed, detail)
+			}
 			return ErrSidecarFailed
 		}
-	}
-	idempotent := method == http.MethodGet || method == http.MethodHead
-	resp, err := doNativeWithTransientRetry(ctx, c.client, idempotent, func() (*http.Request, error) {
-		var bodyReader io.Reader
-		if reqBody != nil {
-			bodyReader = bytes.NewReader(raw)
+		if resp.StatusCode == http.StatusNoContent {
+			resp.Body.Close()
+			if out != nil {
+				return ErrSidecarFailed
+			}
+			return nil
 		}
-		req, reqErr := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
-		if reqErr != nil {
-			return nil, reqErr
-		}
-		if reqBody != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		if c.token != "" {
-			req.Header.Set("X-Sidecar-Token", c.token)
-		}
-		return req, nil
-	})
-	if err != nil {
-		if errors.Is(err, errNativeRequestBuild) {
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		resp.Body.Close()
+		if readErr != nil || int64(len(data)) > limit {
+			clear(data)
 			return ErrSidecarFailed
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if detail := sanitizeSidecarErrorDetail(err.Error()); detail != "" {
-			return fmt.Errorf("%w (transport: %s)", ErrSidecarFailed, detail)
-		}
-		return ErrSidecarFailed
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNoContent {
-		if out != nil {
-			return ErrSidecarFailed
-		}
-		return nil
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	defer clear(data)
-	if err != nil {
-		return ErrSidecarFailed
-	}
-	if int64(len(data)) > limit {
-		return ErrSidecarFailed
-	}
-	if resp.StatusCode/100 != 2 {
-		var failure struct {
-			Error          string `json:"error"`
-			ProfileMutated *bool  `json:"profile_mutated"`
-		}
-		baseErr := ErrSidecarFailed
-		detail := ""
-		if json.Unmarshal(data, &failure) == nil {
-			if opts := c.deviceOptions; opts != nil && opts.OnProxyDialFailure != nil && opts.ProxyURL != "" && opts.UpstreamProxyURL == "" && ctx.Err() == nil {
+		if resp.StatusCode/100 != 2 {
+			var failure struct {
+				Error          string `json:"error"`
+				ProfileMutated *bool  `json:"profile_mutated"`
+			}
+			baseErr := ErrSidecarFailed
+			detail := ""
+			if json.Unmarshal(data, &failure) == nil {
+				isProxyDialErr := false
 				switch failure.Error {
 				case "proxy_dial_failed", "proxy_dial_timeout", "proxy_connect_closed", "proxy_connect_rejected", "proxy_connect_header_too_large",
 					"unexpected_eof_during_tunnel_handshake", "socks5_method_rejected", "socks5_auth_required", "socks5_auth_failed",
 					"socks5_unsupported_method", "socks5_connect_rejected", "socks5_invalid_address_type":
-					opts.OnProxyDialFailure()
+					isProxyDialErr = true
+				}
+				if isProxyDialErr && activeOpts != nil && activeOpts.ProxyURL != "" && activeOpts.UpstreamProxyURL == "" && ctx.Err() == nil {
+					if activeOpts.OnProxyDialFailover != nil && failoverAttempt < maxSidecarProxyFailovers {
+						if nextProxyURL, ok := activeOpts.OnProxyDialFailover(ctx); ok && strings.TrimSpace(nextProxyURL) != "" {
+							activeOpts.ProxyURL = strings.TrimSpace(nextProxyURL)
+							activeClient = c.WithDeviceOptions(*activeOpts)
+							clear(data)
+							continue
+						}
+					}
+					if activeOpts.OnProxyDialFailure != nil {
+						activeOpts.OnProxyDialFailure()
+					}
+				}
+				if failure.Error == "native_device_proxy_context_unsupported" {
+					baseErr = ErrSidecarProxyUnsupported
+				} else if failure.Error == "SIDECAR_PROXY_REQUIRED" {
+					baseErr = ErrSidecarProxyRequired
+				}
+				detail = sanitizeSidecarErrorDetail(failure.Error)
+				if failure.ProfileMutated != nil && !*failure.ProfileMutated {
+					clear(data)
+					if baseErr == ErrSidecarFailed && detail != "" {
+						return fmt.Errorf("%w: %w (status=%d: %s)", ErrSidecarProfileUnchanged, baseErr, resp.StatusCode, detail)
+					}
+					return fmt.Errorf("%w: %w", ErrSidecarProfileUnchanged, baseErr)
 				}
 			}
-			if failure.Error == "native_device_proxy_context_unsupported" {
-				baseErr = ErrSidecarProxyUnsupported
-			} else if failure.Error == "SIDECAR_PROXY_REQUIRED" {
-				baseErr = ErrSidecarProxyRequired
-			}
-			detail = sanitizeSidecarErrorDetail(failure.Error)
-			if failure.ProfileMutated != nil && !*failure.ProfileMutated {
-				if baseErr == ErrSidecarFailed && detail != "" {
-					return fmt.Errorf("%w: %w (status=%d: %s)", ErrSidecarProfileUnchanged, baseErr, resp.StatusCode, detail)
+			clear(data)
+			if baseErr == ErrSidecarFailed {
+				if detail != "" {
+					return fmt.Errorf("%w (status=%d: %s)", baseErr, resp.StatusCode, detail)
 				}
-				return fmt.Errorf("%w: %w", ErrSidecarProfileUnchanged, baseErr)
+				return fmt.Errorf("%w (status=%d)", baseErr, resp.StatusCode)
+			}
+			return baseErr
+		}
+		if out != nil {
+			if err := json.Unmarshal(data, out); err != nil {
+				clear(data)
+				return ErrSidecarFailed
 			}
 		}
-		if baseErr == ErrSidecarFailed {
-			if detail != "" {
-				return fmt.Errorf("%w (status=%d: %s)", baseErr, resp.StatusCode, detail)
-			}
-			return fmt.Errorf("%w (status=%d)", baseErr, resp.StatusCode)
-		}
-		return baseErr
+		clear(data)
+		return nil
 	}
-	if out != nil {
-		if err := json.Unmarshal(data, out); err != nil {
-			return ErrSidecarFailed
-		}
-	}
-	return nil
 }
 
 func (s SidecarSnapshot) validate(identifier []byte) error {

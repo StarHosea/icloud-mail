@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"icloud-api/internal/domain"
@@ -386,6 +387,34 @@ func (s *Store) allocateLocatedProxyTx(ctx context.Context, tx *sql.Tx, accountI
 		return err
 	}
 	return s.saveAccountProxyConfigTx(ctx, tx, accountID, domain.AccountProxyConfig{Enabled: true, EndpointCiphertext: encrypted})
+}
+
+// CurrentAccountProxyEndpoint returns the decrypted single-hop proxy endpoint
+// and revision currently bound to accountID when enabled.
+func (s *Store) CurrentAccountProxyEndpoint(ctx context.Context, accountID int64) (string, int64, bool, error) {
+	if s == nil || s.rowCipher == nil || accountID <= 0 {
+		return "", 0, false, nil
+	}
+	var enabled bool
+	var endpointCT, upstreamCT string
+	var revision int64
+	err := s.queryRowContext(ctx, `SELECT enabled, endpoint_ciphertext, upstream_ciphertext, revision
+		FROM account_proxy_configs WHERE account_id=?`, accountID).
+		Scan(&enabled, &endpointCT, &upstreamCT, &revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, err
+	}
+	if !enabled || strings.TrimSpace(endpointCT) == "" || strings.TrimSpace(upstreamCT) != "" {
+		return "", revision, false, nil
+	}
+	raw, err := s.rowCipher.DecryptAccountProxyValue(accountID, "endpoint", endpointCT)
+	if err != nil {
+		return "", revision, false, err
+	}
+	return raw, revision, strings.TrimSpace(raw) != "", nil
 }
 
 // RecordAccountDialFailure ignores late errors from obsolete account transports.

@@ -239,6 +239,7 @@ func (s *Server) adminAPIUpdateAccount(c *gin.Context) {
 	if s.familyService != nil {
 		s.familyService.EvictAccountTransport(id)
 		if proxyChanged {
+			netproxy.ClearAccountRouteOverride(id)
 			_ = s.familyService.DeleteAccountProxyEgressProfile(c.Request.Context(), id)
 		}
 		probeAccountProxyEgressIfEnabled(s.familyService, updated, proxyChanged)

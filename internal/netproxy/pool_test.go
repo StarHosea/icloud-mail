@@ -83,3 +83,93 @@ func TestOnlySavedAccountDialFailuresNotify(t *testing.T) {
 		t.Fatalf("reports: %d", calls)
 	}
 }
+
+func TestAccountDialFailoverSwitchesAndRetries(t *testing.T) {
+	// Dead proxy listeners (closed immediately so dials fail fast)
+	dead1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead1URL := "http://" + dead1.Addr().String()
+	dead1.Close()
+
+	dead2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead2URL := "http://" + dead2.Addr().String()
+	dead2.Close()
+
+	// Healthy HTTP CONNECT proxy that accepts CONNECT and echoes back "ok"
+	healthyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer healthyLn.Close()
+	healthyURL := "http://" + healthyLn.Addr().String()
+	go func() {
+		for {
+			c, acceptErr := healthyLn.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 1024)
+				_, _ = conn.Read(buf)
+				_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+			}(c)
+		}
+	}()
+
+	policy, err := ParsePolicy("", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ResetAccountRouteOverrides()
+	defer ResetAccountRouteOverrides()
+
+	var attempts []int64
+	SetAccountDialFailoverHandler(func(_ context.Context, accountID, revision int64, _ string, target string) (Config, bool) {
+		if accountID != 17 || target != "setup.icloud.com.cn:443" {
+			t.Errorf("unexpected failover args: acct=%d target=%q", accountID, target)
+			return Config{}, false
+		}
+		attempts = append(attempts, revision)
+		switch revision {
+		case 1:
+			return AccountConfig(dead2URL, "", accountID, 2), true
+		case 2:
+			return AccountConfig(healthyURL, "", accountID, 3), true
+		default:
+			return Config{}, false
+		}
+	})
+	defer SetAccountDialFailoverHandler(nil)
+
+	cfg := AccountConfig(dead1URL, "", 17, 1)
+	cfg.Policy = &policy
+	conn, err := cfg.DialContext(context.Background(), "tcp", "setup.icloud.com.cn:443")
+	if err != nil {
+		t.Fatalf("expected failover to reach healthy proxy, got err=%v", err)
+	}
+	conn.Close()
+	if len(attempts) != 2 || attempts[0] != 1 || attempts[1] != 2 {
+		t.Fatalf("unexpected failover sequence: %v", attempts)
+	}
+
+	// Subsequent call using original stale Config must reuse healthy override without calling failover.
+	conn2, err := cfg.DialContext(context.Background(), "tcp", "setup.icloud.com.cn:443")
+	if err != nil {
+		t.Fatalf("expected cached route override to succeed, got err=%v", err)
+	}
+	conn2.Close()
+	if len(attempts) != 2 {
+		t.Fatalf("override should prevent re-dialing dead proxy, attempts=%v", attempts)
+	}
+
+	ClearAccountRouteOverride(17)
+	if _, err := cfg.DialContext(context.Background(), "tcp", "setup.icloud.com.cn:443"); err != nil {
+		t.Fatalf("expected failover after clear override to succeed, got err=%v", err)
+	}
+}

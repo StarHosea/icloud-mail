@@ -157,6 +157,8 @@ func Run(cfg config.Config) error {
 	defer cancelRuntime()
 	netproxy.SetAccountDialFailureHandler(web.ProxyFailureHandler(runtimeCtx))
 	defer netproxy.SetAccountDialFailureHandler(nil)
+	netproxy.SetAccountDialFailoverHandler(web.ProxyFailoverHandler(runtimeCtx))
+	defer netproxy.SetAccountDialFailoverHandler(nil)
 	if err := service.StartRuntime(runtimeCtx); err != nil {
 		return err
 	}

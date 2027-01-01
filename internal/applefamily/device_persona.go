@@ -443,16 +443,29 @@ func (s *Service) accountSidecar(ctx context.Context, account domain.Account, id
 		return nil, err
 	}
 	hwProfile := applenative.ResolveDeviceHardwareProfile(identity)
+	activeProxy := proxy
 	return client.WithDeviceOptions(applenative.SidecarDeviceOptions{
-		OnProxyDialFailure: proxy.ReportDialFailure,
-		ProxyURL:           proxyURL,
-		UpstreamProxyURL:   upstreamProxyURL,
-		UserAgent:          hwProfile.AKDUserAgent,
-		OSVersion:          hwProfile.OSVersion,
-		RequireProxy:       requireProxy,
-		IdentityVersion:    identity.IdentityVersion,
-		ProfileVersion:     identity.ProfileVersion,
-		MACAddress:         mac,
+		OnProxyDialFailure: activeProxy.ReportDialFailure,
+		OnProxyDialFailover: func(callCtx context.Context) (string, bool) {
+			nextCfg, ok := activeProxy.Failover(callCtx, "")
+			if !ok {
+				return "", false
+			}
+			nextURL, _, normErr := normalizeSidecarProxyChain(nextCfg)
+			if normErr != nil || strings.TrimSpace(nextURL) == "" {
+				return "", false
+			}
+			activeProxy = nextCfg
+			return nextURL, true
+		},
+		ProxyURL:         proxyURL,
+		UpstreamProxyURL: upstreamProxyURL,
+		UserAgent:        hwProfile.AKDUserAgent,
+		OSVersion:        hwProfile.OSVersion,
+		RequireProxy:     requireProxy,
+		IdentityVersion:  identity.IdentityVersion,
+		ProfileVersion:   identity.ProfileVersion,
+		MACAddress:       mac,
 	}).
 		WithOperationTimeouts(applenative.SidecarOperationTimeouts{
 			ProvisionAPS: max(s.cfg.NativeTimeout, 150*time.Second),
