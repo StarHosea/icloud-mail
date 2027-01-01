@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -724,7 +725,7 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 	tried := map[string]bool{}
 	for idx := 0; idx < len(origins) && len(tried) < 3; idx++ {
 		origin := origins[idx]
-		if tried[origin] {
+		if tried[origin] || !nativeSetupOriginAllowed(spec.region, origin) {
 			continue
 		}
 		tried[origin] = true
@@ -802,10 +803,17 @@ func loginDelegates(ctx context.Context, spec delegateModeSpec) (DelegateTokens,
 			if ctx.Err() != nil {
 				return DelegateTokens{}, ctx.Err()
 			}
+			slog.WarnContext(ctx, "apple_native_delegate_transport_failed",
+				"attempted_origin", sanitizeAttemptedOrigin(origin), "stage", spec.errPrefix,
+				"transient", isTransientNativeTransportError(err))
 			lastErr = PreferDelegateError(lastErr, fmt.Errorf("%w: %s_net_%s", ErrUpstreamService, spec.errPrefix, origin))
 			continue
 		}
 		statusCode := resp.StatusCode
+		if statusCode != http.StatusOK {
+			slog.WarnContext(ctx, "apple_native_delegate_http_rejected",
+				"attempted_origin", sanitizeAttemptedOrigin(origin), "stage", spec.errPrefix, "upstream_status", statusCode)
+		}
 		respHeader := resp.Header.Clone()
 		if statusCode == http.StatusTooManyRequests {
 			resp.Body.Close()

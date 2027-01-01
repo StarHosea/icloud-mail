@@ -144,6 +144,9 @@ func (s *Server) logAdminUpstreamError(c *gin.Context, scope string, status int,
 		"request_id", requestID(c),
 	}
 	if delegateRejected {
+		if origin := applenative.DelegateAttemptedOrigin(err); origin != "" {
+			attrs = append(attrs, "attempted_origin", origin)
+		}
 		if diagnostic := applenative.DelegateDiagnosticCode(err); diagnostic != "" {
 			attrs = append(attrs, "diagnostic_code", diagnostic)
 		}

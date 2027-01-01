@@ -66,18 +66,19 @@ func (s *Service) resolveAccountNativeRegion(ctx context.Context, accountID int6
 			}
 		}
 	}
-	if fallback != "" {
-		return fallback
-	}
+	// A failed/expired login can predate an explicit region correction.
+	// Only authenticated sessions above take precedence over the saved region.
 	if repo, ok := s.repo.(storeCredentialsRepository); ok {
 		if config, err := repo.GetAccountAutoLoginConfig(ctx, accountID); err == nil {
 			if norm := domain.NormalizeAuthoritativeRegion(config.Region); norm != "" {
 				return norm
 			}
-			return strings.TrimSpace(config.Region)
+			if fallback == "" {
+				return strings.TrimSpace(config.Region)
+			}
 		}
 	}
-	return ""
+	return fallback
 }
 
 // authoritativeRegionHint 返回已确认的 iCloud 服务分区（"cn"/"global"），未知返回 ""。

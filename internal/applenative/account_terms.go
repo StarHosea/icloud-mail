@@ -192,6 +192,12 @@ func preferChinaSetup(region string, headers map[string]string) bool {
 	return country == "CN" || country == "CHN"
 }
 
+// A selected mainland partition is binding even on transport errors or
+// redirects. A country header alone is only a hint about where to start.
+func nativeSetupOriginAllowed(region, origin string) bool {
+	return domain.NormalizeAuthoritativeRegion(region) != "cn" || strings.HasSuffix(origin, ".icloud.com.cn")
+}
+
 func nativeTermsOrigins(region string, headers map[string]string) []string {
 	if preferChinaSetup(region, headers) {
 		return []string{"https://setup.icloud.com.cn", "https://setup.icloud.com"}
@@ -414,7 +420,7 @@ func PrepareNativeAccountTerms(ctx context.Context, input NativeAccountTermsInpu
 
 	for idx := 0; idx < len(origins) && len(tried) < 4; idx++ {
 		origin := origins[idx]
-		if tried[origin] {
+		if tried[origin] || !nativeSetupOriginAllowed(input.Region, origin) {
 			continue
 		}
 		tried[origin] = true
@@ -533,7 +539,7 @@ func AcceptNativeAccountTerms(ctx context.Context, plan *NativeAccountTermsPlan,
 		return NativeAccountTermsResult{}, fmt.Errorf("%w: missing_apple_id", ErrNativeTermsAcceptFailed)
 	}
 	origin := nativeOriginFromEndpoint(plan.Origin)
-	if origin == "" {
+	if origin == "" || !nativeSetupOriginAllowed(input.Region, origin) {
 		return NativeAccountTermsResult{}, fmt.Errorf("%w: invalid_origin", ErrNativeTermsAcceptFailed)
 	}
 

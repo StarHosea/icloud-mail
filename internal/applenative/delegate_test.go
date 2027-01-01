@@ -720,3 +720,47 @@ func TestDelegateMobileMeStatus1CrossPartitionAndUpstreamExtraction(t *testing.T
 		}
 	})
 }
+
+func TestExplicitCNSetupStaysInMainlandPartition(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"network", 0, ""},
+		{"unavailable", 503, ""},
+		{"unauthorized", 401, ""},
+		{"redirect", 330, ""},
+		{"ambiguous", 200, `<plist version="1.0"><dict><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>1</integer></dict></dict></dict></plist>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			tr := nacDelegateTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Host != "setup.icloud.com.cn" || r.Header.Get("X-Apple-Requested-Partition") != "1" {
+					t.Fatalf("explicit CN request sent outside selected partition: %s", r.URL.Host)
+				}
+				if tc.status == 0 {
+					return nil, errors.New("transport unavailable")
+				}
+				h := make(http.Header)
+				if tc.status == 330 {
+					h.Set("X-Apple-MMe-Host", "setup.icloud.com")
+					h.Set("Location", "https://setup.icloud.com/setup/update_account_ui")
+				}
+				return &http.Response{StatusCode: tc.status, Header: h, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
+			})
+			_, err := LoginDelegatesWithRegion(t.Context(), tr, 0, "cn", nil, "user@example.com", "1", "pet")
+			if err == nil || calls != 1 {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+			if tc.status == 200 && DelegateAttemptedOrigin(err) != "setup.icloud.com.cn" {
+				t.Fatalf("lost rejection origin: %v", err)
+			}
+			_, err = PrepareNativeAccountTerms(t.Context(), NativeAccountTermsInput{Transport: tr, Region: "cn", AppleID: "user@example.com", ADSID: "1", PET: "pet"})
+			if err == nil || calls != 2 {
+				t.Fatalf("terms calls=%d err=%v", calls, err)
+			}
+		})
+	}
+}

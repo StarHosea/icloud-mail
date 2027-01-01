@@ -73,3 +73,26 @@ func TestFamilyTLSConfigKeyIsContentBased(t *testing.T) {
 		t.Fatal("nil tls config key must stay default")
 	}
 }
+
+func TestCorrectedRegionWinsOverExpiredSession(t *testing.T) {
+	svc, _, cipher := newTestDeviceService(t, nil)
+	account := domain.Account{ID: 17, Email: "user@example.com"}
+	box, err := cipher.EncryptNativeSession(account.ID, domain.NativeSessionSecrets{
+		AppleID: account.Email, ADSID: "1", DSID: "2", MMEAuthToken: "test",
+		ServiceDataURLs: map[string]string{"nativeSetupRegion": "global"},
+	}, account.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &fakePersonaRepo{autoLoginCfg: map[int64]domain.AccountAutoLoginConfig{17: {Region: "cn"}}}
+	repo.accounts = map[int64]domain.Account{17: account}
+	repo.sessions = map[int64]domain.NativeSession{17: {Status: "expired", SessionCiphertext: box}}
+	svc.repo = repo
+	if got := svc.resolveAccountNativeRegion(t.Context(), 17); got != "cn" {
+		t.Fatalf("expired session overrode corrected region: %q", got)
+	}
+	repo.sessions[17] = domain.NativeSession{Status: "authenticated", SessionCiphertext: box}
+	if got := svc.resolveAccountNativeRegion(t.Context(), 17); got != "global" {
+		t.Fatalf("verified partition lost: %q", got)
+	}
+}
