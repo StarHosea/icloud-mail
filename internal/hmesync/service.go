@@ -1527,11 +1527,11 @@ func (s *Service) DeleteAlias(ctx context.Context, aliasID int64) (resultErr err
 	if native, err := s.nativeHMEForOperation(ctx, initial.AccountID); err != nil {
 		return err
 	} else if native {
-		err := s.deleteNativeAlias(ctx, aliasID)
-		if !s.rememberNativeHMEUnavailable(ctx, initial.AccountID, err) {
+		err := s.deleteNativeAlias(ctx, initial)
+		if err != errNativeHMEFallback {
 			return err
 		}
-		if err := s.ensureHMEOperation(ctx, initial.AccountID, domain.HMEIntentManage, ""); err != nil {
+		if err := s.ensureHMEOperation(ctx, initial.AccountID, domain.HMEIntentManage, domain.AutoLoginChannelICloudWeb); err != nil {
 			return err
 		}
 	}

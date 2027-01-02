@@ -566,10 +566,17 @@ type poolLeaseActResult struct {
 }
 
 func (s *Store) ActPoolLease(ctx context.Context, id, clientID, action string, ttl int) (PoolLease, error) {
-	if action != "commit" && action != "release" && action != "renew" && action != "expire" {
-		return PoolLease{}, ErrPoolInput
-	}
-	if action == "renew" && (ttl < 60 || ttl > 86400) {
+	switch action {
+	case "commit", "release", "expire":
+	case "release_used":
+		if clientID != "" {
+			return PoolLease{}, ErrPoolInput
+		}
+	case "renew":
+		if ttl < 60 || ttl > 86400 {
+			return PoolLease{}, ErrPoolInput
+		}
+	default:
 		return PoolLease{}, ErrPoolInput
 	}
 	scopedCtx := WithScopedMailboxInvalidation(ctx)
@@ -658,7 +665,9 @@ func (s *Store) actPoolLeaseTx(ctx context.Context, tx *sql.Tx, id, clientID, ac
 		}
 		return res, nil
 	}
-	if action == "release" && v.State == "released" || action == "commit" && v.State == "used" || action == "expire" && v.State == "expired" {
+	releaseUsed := action == "release_used"
+	if (action == "release" || releaseUsed) && v.State == "released" ||
+		action == "commit" && v.State == "used" || action == "expire" && v.State == "expired" {
 		if action == "commit" {
 			if err := s.recordPoolConsumedAddressTx(ctx, tx, v.Address, v.ID, timestamp(v.UpdatedAt)); err != nil {
 				return res, err
@@ -666,7 +675,16 @@ func (s *Store) actPoolLeaseTx(ctx context.Context, tx *sql.Tx, id, clientID, ac
 		}
 		return res, nil
 	}
-	if action == "expire" {
+	// A stale release for a pending lease must never undo a subsequent commit.
+	if releaseUsed {
+		if clientID != "" || v.State != "used" || v.AliasID == 0 {
+			return res, ErrPoolClosed
+		}
+		if err := s.poolAliasRetirementOtherOwnerTx(ctx, tx, "", v.ID); err != nil {
+			return res, err
+		}
+		action = "release"
+	} else if action == "expire" {
 		if v.State != "leased" || now.Before(v.ExpiresAt) {
 			return res, ErrPoolClosed
 		}
@@ -690,7 +708,7 @@ func (s *Store) actPoolLeaseTx(ctx context.Context, tx *sql.Tx, id, clientID, ac
 	}
 	var accountID int64
 	if err = s.txQueryRowContext(ctx, tx, `SELECT account_id FROM aliases WHERE id=?`, v.AliasID).Scan(&accountID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) && (action == "expire" || action == "release") {
+		if errors.Is(err, sql.ErrNoRows) && !releaseUsed && (action == "expire" || action == "release") {
 			v.AliasID = 0
 			v.State = "released"
 			if action == "expire" {
@@ -723,12 +741,23 @@ func (s *Store) actPoolLeaseTx(ctx context.Context, tx *sql.Tx, id, clientID, ac
 	case "renew":
 		v.ExpiresAt = now.Add(time.Duration(ttl) * time.Second)
 	case "release", "expire":
+		if releaseUsed {
+			// Undo only this commit. Other consumption and retirement history
+			// for the same address must still exclude it from allocation.
+			if !strings.EqualFold(strings.TrimSpace(alias.Address), strings.TrimSpace(v.Address)) {
+				return res, ErrPoolConflict
+			}
+			if _, err = s.txExecContext(ctx, tx, `DELETE FROM pool_consumed_addresses
+				WHERE address_normalized=lower(trim(?)) AND first_lease_id=?`, v.Address, v.ID); err != nil {
+				return res, err
+			}
+		}
 		var shared bool
 		if err = s.txQueryRowContext(ctx, tx, `SELECT EXISTS(SELECT 1 FROM pool_project_aliases WHERE alias_id=?)`, alias.ID).Scan(&shared); err != nil {
 			return res, err
 		}
 		if shared {
-			// A shared mailbox must keep its OTP link when a pending lease closes.
+			// A shared mailbox must keep its OTP link when a lease closes.
 			memberState = "paused"
 			pausedReason = "shared_lease"
 		} else {
@@ -766,7 +795,7 @@ func (s *Store) actPoolLeaseTx(ctx context.Context, tx *sql.Tx, id, clientID, ac
 			var consumed bool
 			if err = s.txQueryRowContext(ctx, tx, `SELECT EXISTS(SELECT 1 FROM pool_consumed_addresses
 				WHERE address_normalized=lower(trim(?))) OR EXISTS(SELECT 1 FROM pool_leases
-				WHERE lower(trim(address))=lower(trim(?)) AND state IN ('used','retiring','retired'))`, alias.Address, alias.Address).Scan(&consumed); err != nil {
+				WHERE lower(trim(address))=lower(trim(?)) AND state IN ('used','retiring','retired') AND id<>?)`, alias.Address, alias.Address, v.ID).Scan(&consumed); err != nil {
 				return res, err
 			}
 			if consumed {

@@ -371,7 +371,12 @@ func (s *Server) adminAPIAliasesFromDomain(aliases []domain.Alias, contexts ...*
 		if statuses, err := s.store.LookupAliasPoolStatuses(ctx, ids); err == nil && len(statuses) > 0 {
 			for i := range result {
 				st, ok := statuses[result[i].ID]
-				if !ok || st.State == "" {
+				if !ok {
+					continue
+				}
+				result[i].PoolLeaseID = st.LeaseID
+				result[i].PoolLeaseState = st.LeaseState
+				if st.State == "" {
 					continue
 				}
 				result[i].InPool = true

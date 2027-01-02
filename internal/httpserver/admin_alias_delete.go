@@ -37,32 +37,56 @@ type adminAPIAliasBatchDeleteDTO struct {
 	Results   []adminAPIAliasBatchDeleteItemDTO `json:"results"`
 }
 
-// adminAPIDeleteAliases performs an Apple-first batch deletion. Eligibility is
-// checked for every selected alias before the first remote mutation, while
-// individual remote failures are returned in the result so completed items
-// remain visible to the administrator.
-func (s *Server) adminAPIDeleteAliases(c *gin.Context) {
+func parseAliasDeletionRequest(c *gin.Context) (adminAPIDeleteAliasesRequest, bool) {
 	var input adminAPIDeleteAliasesRequest
 	if !decodeAdminAPIJSON(c, &input) {
-		return
+		return input, false
 	}
 	if len(input.AliasIDs) == 0 || len(input.AliasIDs) > adminAPIMaxAliasBatchDelete {
 		writeAdminAPIError(c, http.StatusBadRequest, "VALIDATION_FAILED", "请提供要删除的隐私邮箱 ID")
-		return
+		return input, false
 	}
 	seen := make(map[int64]struct{}, len(input.AliasIDs))
 	for _, aliasID := range input.AliasIDs {
 		if aliasID < 1 {
 			writeAdminAPIError(c, http.StatusBadRequest, "VALIDATION_FAILED", "隐私邮箱 ID 必须是正整数")
-			return
+			return input, false
 		}
 		if _, exists := seen[aliasID]; exists {
 			writeAdminAPIError(c, http.StatusBadRequest, "VALIDATION_FAILED", "隐私邮箱 ID 不能重复")
-			return
+			return input, false
 		}
 		seen[aliasID] = struct{}{}
 	}
 
+	return input, true
+}
+
+// Preview never submits a job. The normal preflight and per-alias guards
+// still reject newly occupied addresses after the administrator confirms.
+func (s *Server) adminAPIPreviewAliasDeletion(c *gin.Context) {
+	input, ok := parseAliasDeletionRequest(c)
+	if !ok {
+		return
+	}
+	occupied, err := s.store.OccupiedAliasIDs(c.Request.Context(), input.AliasIDs)
+	if err != nil {
+		s.writeAdminAPIStoreReadError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	writeAdminAPIData(c, http.StatusOK, gin.H{"occupied_ids": occupied})
+}
+
+// adminAPIDeleteAliases performs an Apple-first batch deletion. Eligibility is
+// checked for every selected alias before the first remote mutation, while
+// individual remote failures are returned in the result so completed items
+// remain visible to the administrator.
+func (s *Server) adminAPIDeleteAliases(c *gin.Context) {
+	input, ok := parseAliasDeletionRequest(c)
+	if !ok {
+		return
+	}
 	adminSession := mustSession(c)
 	hme := s.hmeSyncSnapshot()
 	if hme == nil {

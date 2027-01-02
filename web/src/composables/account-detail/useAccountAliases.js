@@ -9,6 +9,7 @@ import {
   getLatestAliasDeletionJob,
   getMailGroups,
   moveAliasToGroup as moveAliasToGroupRequest,
+  previewAliasDeletion,
   rotateAlias,
   setAliasEnabled,
   startAliasDeletionJob,
@@ -28,6 +29,7 @@ import {
   isAliasDeletionJobActive,
   isAliasDeletionJobTerminal,
 } from "../../utils/aliasDeletionJob.js";
+import { leaseReleaseAction, planAliasDeletion } from "../../utils/aliasLease.js";
 import { createActionLock, createLatestRequestGate } from "../../utils/asyncState.js";
 import { createCheckboxDragSelection } from "../../utils/checkboxDragSelection.js";
 import { buildRecentMailDirectLink, copyText } from "../../utils/clipboard.js";
@@ -52,6 +54,8 @@ const ALIAS_PRESERVED_FIELDS = Object.freeze([
   "legacyDirectLinkPath",
   "accountEmail",
   "groupName",
+  "poolLeaseId",
+  "poolLeaseState",
 ]);
 
 export function mergeAliasNotePatch(existing, updated, nextLabel) {
@@ -232,6 +236,7 @@ export function useAccountAliases({
   const toggleLoading = reactive({});
   const rotateLoading = reactive({});
   const deleteLoading = reactive({});
+  const releaseLoading = reactive({});
   const aliasForm = reactive({ address: "", label: "" });
 
   const groupsLoadGate = createLatestRequestGate();
@@ -353,7 +358,10 @@ export function useAccountAliases({
   }
 
   function replaceAlias(updated) {
-    aliases.value = aliases.value.map((item) => (item.id === updated.id ? { ...item, ...updated } : item));
+    // A single-alias mutation response does not include directory lease metadata.
+    aliases.value = aliases.value.map((item) => item.id === updated.id
+      ? { ...item, ...updated, poolLeaseId: item.poolLeaseId, poolLeaseState: item.poolLeaseState }
+      : item);
   }
 
   const noteEditor = useAliasNoteEditor({
@@ -535,6 +543,7 @@ export function useAccountAliases({
         toggleLoading[id] ||
         rotateLoading[id] ||
         deleteLoading[id] ||
+        releaseLoading[id] ||
         groupMoveLoading[id],
     );
   }
@@ -685,6 +694,26 @@ export function useAccountAliases({
     });
   }
 
+  function releaseAlias(alias) {
+    const action = leaseReleaseAction(alias.poolLeaseId, alias.poolLeaseState, alias.address);
+    if (!action || isAliasActionBusy(alias) || !auth.canAccount(0, "manage_account")) return;
+    return runRowAction(alias, {
+      loadingMap: releaseLoading,
+      confirm: action.confirm,
+      task: async (accountId) => {
+        await apiRequest(action.path, { method: "POST", csrfToken: auth.state.csrfToken });
+        if (!isCurrentAccount(accountId)) return;
+        successMessage(tt("已释放邮箱", "Mailbox released"));
+        await loadDetail();
+      },
+      onError: (error, accountId) => {
+        if (!isCurrentAccount(accountId)) return;
+        showRequestError(error, tt("释放邮箱失败。", "Failed to release mailbox."));
+        void loadDetail({ silent: true });
+      },
+    });
+  }
+
   function removeAlias(alias) {
     if (isAliasConfirmationPending(alias)) return;
     const customMailbox = isCustomMailbox.value;
@@ -753,37 +782,38 @@ export function useAccountAliases({
     const controller = deletionController;
     const username = auth.state.username;
     const contextKey = detailRequestKey();
+    const selectionIsCurrent = () =>
+      isViewActive() &&
+      controller === deletionController &&
+      username === auth.state.username &&
+      contextKey === detailRequestKey() &&
+      !deletionState.value.batchDeleteBlocked &&
+      !deletionState.value.blocked &&
+      ids.length === selectedAliasIds.value.length &&
+      ids.every((id) => selectedAliasRecords.value.has(id));
     batchDeleteConfirming.value = true;
     beginDetailMutation();
     try {
+      const occupied = await previewAliasDeletion(ids, auth.state.csrfToken);
+      if (!selectionIsCurrent()) return;
+      const plan = planAliasDeletion(ids, occupied);
+      if (!plan.targets.length) {
+        ElMessage.warning(plan.message);
+        return;
+      }
       await ElMessageBox.confirm(
-        tt(
-          "将从 iCloud 永久删除所选 {count} 个邮箱，并清除本地记录。删除后无法恢复。",
-          "Permanently delete {count} selected alias(es) from iCloud and clear local records. This cannot be undone.",
-          { count: ids.length },
-        ),
+        plan.message,
         tt("批量永久删除", "Delete Selected"),
         {
           type: "warning",
-          confirmButtonText: tt("永久删除", "Delete"),
+          confirmButtonText: plan.confirmButtonText,
           cancelButtonText: tt("取消", "Cancel"),
           confirmButtonClass: "el-button--danger",
           autofocus: false,
         },
       );
-      if (
-        !isViewActive() ||
-        controller !== deletionController ||
-        username !== auth.state.username ||
-        contextKey !== detailRequestKey() ||
-        deletionState.value.batchDeleteBlocked ||
-        deletionState.value.blocked ||
-        ids.length !== selectedAliasIds.value.length ||
-        !ids.every((id) => selectedAliasRecords.value.has(id))
-      ) {
-        return;
-      }
-      await controller.submit(ids, auth.state.csrfToken);
+      if (!selectionIsCurrent()) return;
+      await controller.submit(plan.targets, auth.state.csrfToken);
     } catch (error) {
       if (controller === deletionController && !confirmationCancelled(error)) {
         showRequestError(error, tt("批量删除提交失败。", "Failed to submit batch deletion."));
@@ -930,6 +960,7 @@ export function useAccountAliases({
     copyLegacyDirectLink,
     toggleAlias,
     moveAliasToGroup,
+    releaseAlias,
     removeAlias,
     deleteSelectedAliases,
     initDeletionController,

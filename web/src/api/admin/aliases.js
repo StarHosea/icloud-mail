@@ -522,6 +522,15 @@ export function deleteAlias(id, csrfToken) {
   });
 }
 
+export async function previewAliasDeletion(ids, csrfToken) {
+  const data = await apiRequest("/aliases/batch/preview", {
+    method: "POST",
+    body: { alias_ids: ids },
+    csrfToken,
+  });
+  return data?.occupied_ids;
+}
+
 export async function startAliasDeletionJob(ids, operationId, csrfToken, options = {}) {
   const data = await apiRequest("/aliases/batch?async=1", {
     method: "DELETE",

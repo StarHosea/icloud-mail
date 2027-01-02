@@ -462,6 +462,7 @@ export function useAccountDetailWorkspace({
     "copy-credentials": aliasesDomain.copyAliasCredentials,
     "copy-legacy-link": aliasesDomain.copyLegacyDirectLink,
     "rotate-key": aliasesDomain.rotateKey,
+    "release-alias": aliasesDomain.releaseAlias,
     "remove-alias": aliasesDomain.removeAlias,
     "add-alias": aliasesDomain.addAlias,
   };

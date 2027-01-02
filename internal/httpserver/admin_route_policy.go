@@ -238,7 +238,7 @@ func adminResourceRoutePolicy(method, route string) adminResourcePolicy {
 		return adminPolicy(adminPermissionManageAccount)
 	case "POST /aliases/rotate-all-credentials", "POST /pool/clients", "POST /pool/clients/:clientID/key", "PATCH /pool/clients/:clientID", "DELETE /pool/clients/:clientID", "PUT /pool/clients/:clientID/policy", "POST /pool/clients/:clientID/webhook/test", "POST /pool/projects/:clientID/mailboxes", "DELETE /pool/projects/:clientID/mailboxes/:aliasID":
 		return adminPolicy(adminPermissionManageKeys)
-	case "DELETE /aliases/batch", "PATCH /aliases/group", "POST /pool/aliases/batch", "POST /pool/aliases/batch/jobs/:operationID/reconcile":
+	case "POST /aliases/batch/preview", "DELETE /aliases/batch", "PATCH /aliases/group", "POST /pool/aliases/batch", "POST /pool/aliases/batch/jobs/:operationID/reconcile":
 		return adminPolicy(adminPermissionWriteHMEFamily)
 	}
 	return adminResourcePolicy{}

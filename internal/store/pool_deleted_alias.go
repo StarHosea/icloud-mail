@@ -7,8 +7,29 @@ import (
 	"time"
 )
 
-const protectedAliasLeaseSQL = `SELECT EXISTS (SELECT 1 FROM pool_leases
-	WHERE alias_id=ANY($1::bigint[]) AND (state IN ('used','retiring') OR (state='leased' AND expires_at>$2)))`
+// The directory, deletion preview and final deletion guard use the same
+// definition of occupancy. $1 is the alias ID list and $2 is the current time.
+const occupiedLeaseSQL = `(l.state IN ('used','retiring') OR (l.state='leased' AND l.expires_at>$2))`
+const occupiedAliasIDsSQL = `SELECT l.alias_id FROM pool_leases l
+	WHERE l.alias_id=ANY($1::bigint[]) AND ` + occupiedLeaseSQL
+const protectedAliasLeaseSQL = `SELECT EXISTS (` + occupiedAliasIDsSQL + `)`
+
+func (s *Store) OccupiedAliasIDs(ctx context.Context, ids []int64) ([]int64, error) {
+	rows, err := s.queryContext(ctx, occupiedAliasIDsSQL, ids, timestamp(s.now()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	occupied := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		occupied = append(occupied, id)
+	}
+	return occupied, rows.Err()
+}
 
 func checkAliasDeletionRow(row *sql.Row) error {
 	var protected bool

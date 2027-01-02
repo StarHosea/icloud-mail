@@ -228,7 +228,18 @@
                       @click="emit('rotate-key', row)"
                     />
                   </el-tooltip>
-                  <el-tooltip :content="deleteTooltipText" placement="top">
+                  <el-button
+                    v-if="row.poolLeaseState"
+                    size="small"
+                    type="warning"
+                    plain
+                    :disabled="!canReleaseAlias(row) || isAliasActionBusy(row)"
+                    :aria-label="`${releaseLabel(row)} ${row.address}`"
+                    @click="emit('release-alias', row)"
+                  >
+                    {{ releaseLabel(row) }}
+                  </el-button>
+                  <el-tooltip v-else :content="deleteTooltipText" placement="top">
                     <el-button
                       type="danger"
                       plain
@@ -338,7 +349,16 @@
               <el-button :icon="Key" :loading="Boolean(rotateLoading[alias.id])" :disabled="isAliasActionBusy(alias)" @click="emit('rotate-key', alias)">
                 {{ localizedRotationLabel(alias) }}
               </el-button>
-              <el-button type="danger" plain :icon="Delete" :loading="Boolean(deleteLoading[alias.id])" :disabled="isAliasActionBusy(alias)" @click="emit('remove-alias', alias)">
+              <el-button
+                v-if="alias.poolLeaseState"
+                type="warning"
+                plain
+                :disabled="!canReleaseAlias(alias) || isAliasActionBusy(alias)"
+                @click="emit('release-alias', alias)"
+              >
+                {{ releaseLabel(alias) }}
+              </el-button>
+              <el-button v-else type="danger" plain :icon="Delete" :loading="Boolean(deleteLoading[alias.id])" :disabled="isAliasActionBusy(alias)" @click="emit('remove-alias', alias)">
                 {{ tt("永久删除", "Delete") }}
               </el-button>
             </footer>
@@ -528,7 +548,7 @@ const emit = defineEmits([
   "select-row", "invert-selection", "clear-selection", "delete-selected", "refresh-deletion",
   "acknowledge-deletion", "reload", "page-change", "page-size-change", "move-group",
   "toggle-alias", "open-inbox", "copy-credentials", "copy-legacy-link", "rotate-key",
-  "remove-alias", "add-alias", "alias-updated",
+  "release-alias", "remove-alias", "add-alias", "alias-updated",
 ]);
 
 const workspaceAuth = useAuth();
@@ -552,6 +572,15 @@ const localizedColumns = computed(() =>
       : col.title,
   })),
 );
+
+function canReleaseAlias(alias) {
+  return alias.poolLeaseId && ["leased", "used"].includes(alias.poolLeaseState) && workspaceAuth.canAccount(0, "manage_account");
+}
+
+function releaseLabel(alias) {
+  if (alias.poolLeaseState === "retiring") return tt("退役中", "Retiring");
+  return canReleaseAlias(alias) ? tt("释放", "Release") : tt("已占用", "Occupied");
+}
 
 const deleteTooltipText = computed(() =>
   workspaceComponentProps.isCustomMailbox

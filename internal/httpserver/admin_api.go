@@ -162,6 +162,7 @@ func (s *Server) registerAdminAPIRoutes(api *gin.RouterGroup) {
 	protected.GET("/aliases", s.adminAPIListAliases)
 	protected.POST("/aliases/export-credentials", s.adminAPIExportAliasCredentials)
 	protected.PATCH("/aliases/group", s.adminAPIMoveAliasesToGroup)
+	protected.POST("/aliases/batch/preview", s.adminAPIPreviewAliasDeletion)
 	protected.DELETE("/aliases/batch", s.adminAPIDeleteAliases)
 	protected.GET("/aliases/batch/jobs/latest", s.adminAPIGetLatestAliasDeletionJob)
 	protected.GET("/aliases/batch/jobs/:jobID", s.adminAPIGetAliasDeletionJob)
@@ -423,6 +424,8 @@ type adminAPIAliasDTO struct {
 	SyncTimeScope        string  `json:"sync_time_scope"`
 	InPool               bool    `json:"in_pool"`
 	PoolState            string  `json:"pool_state,omitempty"`
+	PoolLeaseID          string  `json:"pool_lease_id,omitempty"`
+	PoolLeaseState       string  `json:"pool_lease_state,omitempty"`
 	PoolStatusLabel      string  `json:"pool_status_label,omitempty"`
 	PoolStatusLabelEN    string  `json:"pool_status_label_en,omitempty"`
 

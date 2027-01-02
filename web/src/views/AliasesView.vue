@@ -169,7 +169,7 @@ import { CopyDocument, Delete, Download, Refresh, RefreshLeft, Search, Setting }
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { deleteMailGroup, getAccount, getAccountPage, getAliasDeletionJob, getAliasPage, getAllAliases, getLatestAliasDeletionJob, getMailGroups, moveAliasToGroup, moveAliasesToGroup, startAliasDeletionJob } from "../api/admin.js";
+import { deleteMailGroup, getAccount, getAccountPage, getAliasDeletionJob, getAliasPage, getAllAliases, getLatestAliasDeletionJob, getMailGroups, moveAliasToGroup, moveAliasesToGroup, previewAliasDeletion, startAliasDeletionJob } from "../api/admin.js";
 import EmptyState from "../components/EmptyState.vue";
 import GlassSkeleton from "../components/common/GlassSkeleton.vue";
 import HoldConfirmButton from "../components/common/HoldConfirmButton.vue";
@@ -194,6 +194,7 @@ import { useAuth } from "../stores/auth.js";
 import { openBatchCenter } from "../stores/batchCenter.js";
 import { createAliasDeletionController, createAliasDeletionStorage, formatAliasDeletionResultMessage, isAliasDeletionJobActive, isAliasDeletionJobTerminal } from "../utils/aliasDeletionJob.js";
 import { ALIAS_EXPORT_IMAP, ALIAS_EXPORT_OTP } from "../utils/aliasExport.js";
+import { planAliasDeletion } from "../utils/aliasLease.js";
 import { createLatestRequestGate } from "../utils/asyncState.js";
 import { confirmationCancelled, showRequestError, successMessage } from "../utils/feedback.js";
 import { formatNumber } from "../utils/format.js";
@@ -504,7 +505,12 @@ async function deleteSelectedAliases() {
   if (selected.some(isAliasConfirmationPending)) { ElMessage.warning(t("aliasesSec.messages.pendingCannotDelete", {}, "等待 Apple 目录确认的隐私邮箱暂时不能批量删除。")); return; }
   deletingAliases.value = true; liveRefresh.stop(); beginAliasMutation();
   try {
-    const accountIds = [...new Set(selected.map((alias) => String(alias.accountId)))];
+    const occupied = await previewAliasDeletion(selectedIds, auth.state.csrfToken);
+    if (!isCurrent()) return;
+    const plan = planAliasDeletion(selectedIds, occupied);
+    if (!plan.targets.length) { ElMessage.warning(plan.message); return; }
+    const targetIds = new Set(plan.targets);
+    const accountIds = [...new Set(selected.filter((alias) => targetIds.has(alias.id)).map((alias) => String(alias.accountId)))];
     const details = await Promise.all(accountIds.map((accountId) => getAccount(accountId, { limit: 1, offset: 0 })));
     if (!isCurrent()) return;
     const states = details.map(batchDeleteAccountState);
@@ -512,9 +518,9 @@ async function deleteSelectedAliases() {
     if (states.includes("error")) { ElMessage.warning(t("aliasesSec.messages.accountSyncErrorFirst", {}, "所选 iCloud 主号存在同步错误，请先处理错误后再批量删除。")); return; }
     if (states.includes("login")) { ElMessage.warning(t("aliasesSec.messages.accountLoginFirst", {}, "请先让所选 iCloud 主号完成 Apple 登录，再批量删除隐私邮箱。")); return; }
     await ElMessageBox.confirm(
-      t("aliasesSec.messages.batchDeleteConfirmBody", { count: selected.length }, `将从 Apple 永久删除所选的 ${selected.length} 个隐私邮箱，并清除本项目中的对应记录。Apple 端删除不可恢复，继续吗？`),
+      plan.message,
       t("aliasesSec.messages.batchDeleteConfirmTitle", {}, "从 Apple 批量永久删除隐私邮箱"),
-      { type: "warning", confirmButtonText: t("aliasesSec.messages.continueDeleteBtn", {}, "继续删除"), cancelButtonText: t("aliasesSec.messages.cancelBtn", {}, "取消"), confirmButtonClass: "el-button--danger", autofocus: false },
+      { type: "warning", confirmButtonText: plan.confirmButtonText, cancelButtonText: t("aliasesSec.messages.cancelBtn", {}, "取消"), confirmButtonClass: "el-button--danger", autofocus: false },
     );
     if (!isCurrent()) return;
     await ElMessageBox.prompt(t("aliasesSec.messages.finalPromptBody", {}, "这是 Apple 端不可恢复的操作。请输入 DELETE_APPLE_ALIASES 以确认。"), t("aliasesSec.messages.finalPromptTitle", {}, "最终确认批量删除"), {
@@ -523,7 +529,7 @@ async function deleteSelectedAliases() {
       confirmButtonText: t("aliasesSec.messages.permanentDeleteBtn", {}, "永久删除"), cancelButtonText: t("aliasesSec.messages.cancelBtn", {}, "取消"), confirmButtonClass: "el-button--danger", autofocus: false,
     });
     if (!isCurrent()) return;
-    const submitted = await controller.submit(selectedIds, auth.state.csrfToken);
+    const submitted = await controller.submit(plan.targets, auth.state.csrfToken);
     if (!isCurrent()) return;
     if (submitted) clearAliasSelection();
     else ElMessage.warning(t("aliasesSec.messages.jobStateChangedWarn", {}, "删除任务状态已变化，请先查看任务进度。"));

@@ -162,7 +162,7 @@ func (s *Server) poolError(c *gin.Context, err error) {
 		status, code, message = 401, "POOL_KEY_EXPIRED", "项目 Key 已过期"
 	case errors.Is(err, store.ErrPoolRequestConflict):
 		status, code, message = 409, "IDEMPOTENCY_CONFLICT", "请求编号已用于其他参数，请使用原参数重试"
-	case errors.Is(err, store.ErrPoolConflict):
+	case errors.Is(err, store.ErrPoolConflict), errors.Is(err, store.ErrPoolRetirementConflict):
 		status, code, message = 409, "POOL_CONFLICT", "邮箱状态已变化，请刷新后操作"
 	case errors.Is(err, store.ErrPoolClientHasLeases):
 		status, code, message = 409, "POOL_CLIENT_HAS_LEASES", "项目仍有分配记录，请先释放或结束租约"
@@ -387,13 +387,17 @@ func (s *Server) poolLeaseAction(action string, admin bool) gin.HandlerFunc {
 			return
 		}
 		leaseID := c.Param("leaseID")
+		storeAction := action
+		if admin && action == "release" && c.Query("release_used") == "1" {
+			storeAction = "release_used"
+		}
 		if action == "release" || action == "expire" {
 			aliasID, state, inspectErr := s.store.InspectPoolLeaseAliasID(c.Request.Context(), clientID, leaseID)
 			if inspectErr != nil {
 				s.poolError(c, inspectErr)
 				return
 			}
-			if state == "leased" && aliasID > 0 {
+			if aliasID > 0 && (state == "leased" || (state == "used" && storeAction == "release_used")) {
 				finishDrain, drained := s.drainCredentialPublicationScopes(c, admin, "alias:"+strconv.FormatInt(aliasID, 10))
 				if !drained {
 					return
@@ -401,7 +405,7 @@ func (s *Server) poolLeaseAction(action string, admin bool) gin.HandlerFunc {
 				defer finishDrain()
 			}
 		}
-		v, err := s.store.ActPoolLease(c.Request.Context(), leaseID, clientID, action, input.TTLSeconds)
+		v, err := s.store.ActPoolLease(c.Request.Context(), leaseID, clientID, storeAction, input.TTLSeconds)
 		if err != nil {
 			s.poolError(c, err)
 			return

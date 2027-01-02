@@ -234,6 +234,8 @@ const ALIAS_SCHEMA = {
   configuredEnabled: F.fn((v, _src, out) => Boolean(v ?? out.enabled)),
   accountEnabled: F.fn(parseNullableAliasBool),
   poolState: F.lower("", "pool_state", "pool_status"),
+  poolLeaseId: F.trim(""),
+  poolLeaseState: F.lower(""),
   poolStatusLabel: F.trim(""),
   poolStatusLabelEn: F.trim(""),
   inPool: F.fn((v, _src, out) =>

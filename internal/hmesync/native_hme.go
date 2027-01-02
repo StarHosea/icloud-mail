@@ -1077,12 +1077,9 @@ func filterNativeAliases(list apple.ListResult, accountEmail string) ([]apple.Al
 	return aliases, inactive, nil
 }
 
-func (s *Service) deleteNativeAlias(ctx context.Context, aliasID int64) error {
+func (s *Service) deleteNativeAlias(ctx context.Context, initial domain.Alias) error {
 	repo := s.repo.(AliasDeletionRepository)
-	initial, err := repo.GetAlias(ctx, aliasID)
-	if err != nil {
-		return err
-	}
+	aliasID := initial.ID
 	return s.withNativeHMEOperation(ctx, initial.AccountID, func(ctx context.Context, account domain.Account) error {
 		if err := s.checkAntiBanGuard(ctx, account, true); err != nil {
 			return err
@@ -1101,6 +1098,22 @@ func (s *Service) deleteNativeAlias(ctx context.Context, aliasID int64) error {
 		if err != nil {
 			if risk, ok := classifyAutoLoginRiskError(err); ok {
 				s.recordAntiBanRisk(ctx, account, "", risk)
+			}
+			// Only the initial directory read can select Web. The same error
+			// during readback must never cause a second mutation.
+			if _, ok := s.client.(AliasDeletionClient); !ok || ctx.Err() != nil || apple.IsRateLimited(err) {
+				return err
+			}
+			if nativeHMECapabilityMissing(err) {
+				web, webErr := s.GetSession(ctx, account.ID)
+				if webErr != nil || web.Status != StatusAuthenticated {
+					return err
+				}
+				s.rememberMissingNativeHME(ctx, account.ID)
+				return errNativeHMEFallback
+			}
+			if s.rememberNativeHMEUnavailable(ctx, account.ID, err) {
+				return errNativeHMEFallback
 			}
 			return err
 		}

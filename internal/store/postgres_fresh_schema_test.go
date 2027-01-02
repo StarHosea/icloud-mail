@@ -63,6 +63,7 @@ func TestPostgresFreshSchemaMigrations(t *testing.T) {
 			exerciseExclusiveAssignments(t, s)
 			exerciseProxyRegions(t, s)
 			exerciseProxyPool(t, s)
+			exercisePoolUsedRelease(t, s)
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)

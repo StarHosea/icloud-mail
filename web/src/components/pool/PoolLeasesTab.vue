@@ -263,15 +263,6 @@
                 >
                   {{ t("poolSec.leases.commitBtn", {}, "确认使用") }}
                 </el-button>
-                <el-button
-                  v-if="row.state === 'leased'"
-                  link
-                  type="danger"
-                  :disabled="busy"
-                  @click="emit('act-lease', row, 'release')"
-                >
-                  {{ t("poolSec.leases.releaseBtn", {}, "释放") }}
-                </el-button>
                 <template v-if="row.state === 'used'">
                   <el-button
                     v-if="hasValidLeaseAlias(row)"
@@ -304,6 +295,15 @@
                     </el-button>
                   </template>
                 </template>
+                <el-button
+                  v-if="canRelease && (row.state === 'leased' || (row.state === 'used' && hasValidLeaseAlias(row)))"
+                  link
+                  type="danger"
+                  :disabled="busy"
+                  @click="emit('act-lease', row, 'release')"
+                >
+                  {{ t("poolSec.leases.releaseBtn", {}, "释放") }}
+                </el-button>
               </div>
             </template>
           </el-table-column>
@@ -352,6 +352,7 @@ const props = defineProps({
   loaded: { type: Boolean, default: true },
   loading: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
+  canRelease: { type: Boolean, default: false },
   leaseState: { type: String, default: "" },
   clientFilter: { type: [String, Number], default: "" },
   includeReleased: { type: Boolean, default: false },

@@ -975,6 +975,8 @@ func PoolMemberStatusLabels(state string, accountEnabled, aliasEnabled, poolAssi
 }
 
 type AliasPoolStatus struct {
+	LeaseID    string
+	LeaseState string
 	State      string
 	Assignable bool
 }
@@ -988,43 +990,26 @@ func (s *Store) LookupAliasPoolStatuses(ctx context.Context, aliasIDs []int64) (
 	if len(aliasIDs) == 0 {
 		return result, nil
 	}
-	seen := make(map[int64]struct{}, len(aliasIDs))
-	placeholders := make([]string, 0, len(aliasIDs))
-	args := make([]any, 0, len(aliasIDs))
-	for _, id := range aliasIDs {
-		if id <= 0 {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		placeholders = append(placeholders, "?")
-		args = append(args, id)
-	}
-	if len(placeholders) == 0 {
-		return result, nil
-	}
-	rows, err := s.queryContext(ctx, `SELECT m.alias_id, (`+poolSnapshotMemberStateSQL+`), (`+poolClaimableAliasSQL+`)
-		FROM pool_members m
-		JOIN aliases al ON al.id = m.alias_id
+	rows, err := s.queryContext(ctx, `SELECT al.id, COALESCE((`+poolSnapshotMemberStateSQL+`),''), (`+poolClaimableAliasSQL+`),
+		COALESCE(l.id,''), COALESCE(l.state,'')
+		FROM aliases al
 		JOIN accounts a ON a.id = al.account_id
-		WHERE m.alias_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+		LEFT JOIN pool_members m ON al.id = m.alias_id
+		LEFT JOIN pool_leases l ON l.alias_id = al.id AND `+occupiedLeaseSQL+`
+		WHERE al.id=ANY($1::bigint[]) AND (m.alias_id IS NOT NULL OR l.id IS NOT NULL)`, aliasIDs, timestamp(s.now()))
 	if err != nil {
 		return nil, fmt.Errorf("lookup alias pool statuses: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var state string
+		var status AliasPoolStatus
 		var claimable bool
-		if err := rows.Scan(&id, &state, &claimable); err != nil {
+		if err := rows.Scan(&id, &status.State, &claimable, &status.LeaseID, &status.LeaseState); err != nil {
 			return nil, err
 		}
-		result[id] = AliasPoolStatus{
-			State:      state,
-			Assignable: state == "available" && claimable,
-		}
+		status.Assignable = status.State == "available" && claimable
+		result[id] = status
 	}
 	return result, rows.Err()
 }
@@ -1037,7 +1022,9 @@ func (s *Store) LookupAliasPoolStates(ctx context.Context, aliasIDs []int64) (ma
 	}
 	result := make(map[int64]string, len(statuses))
 	for id, st := range statuses {
-		result[id] = st.State
+		if st.State != "" {
+			result[id] = st.State
+		}
 	}
 	return result, nil
 }

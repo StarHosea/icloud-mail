@@ -29,6 +29,7 @@
             v-model:lease-state="leaseState" v-model:client-filter="clientFilter" v-model:lease-page="leasePage"
             v-model:include-released="includeReleasedLeases"
             :lease-page-size="leasePageSize" :sort-by="leaseSortBy" :sort-order="leaseSortOrder"
+            :can-release="auth.canAccount(0, 'manage_account')"
             :leases="leases" :clients="clients" :loaded="leasesLoaded" :loading="loading || leasesLoading" :busy="busy"
             @size-change="changeLeasePageSize" @sort-change="handleLeaseSortChange" @reload="loadLeases()"
             @open-inbox="openInboxDrawer" @act-lease="actLease" @show-credentials="showCredentials"
@@ -130,6 +131,7 @@ import { usePoolListState } from "../composables/pool/usePoolListState.js";
 import { usePoolSharedMailboxes } from "../composables/pool/usePoolSharedMailboxes.js";
 import * as i18nMod from "../i18n/index.js";
 import { useAuth } from "../stores/auth.js";
+import { leaseReleaseAction } from "../utils/aliasLease.js";
 import { buildProjectMailboxExportText } from "../utils/projectMailboxExport.js";
 
 defineOptions({ name: "PoolView" });
@@ -560,13 +562,18 @@ async function setMember(row) {
 }
 
 async function actLease(row, action) {
-  const isOrphan = action === "release" && row?.state === "used" && (!row?.alias_id || Number(row.alias_id) === 0);
-  const msg = isOrphan ? t("poolSec.messages.orphanRetireMsg") : action === "release" ? t("poolSec.messages.leaseReleaseMsg") : t("poolSec.messages.leaseCommitMsg");
-  const title = isOrphan ? t("poolSec.messages.orphanRetireTitle") : action === "release" ? t("poolSec.messages.leaseReleaseTitle") : t("poolSec.messages.leaseCommitTitle");
+  const isOrphan = action === "release" && row.state === "used" && !Number(row.alias_id);
+  const release = action === "release" && !isOrphan ? leaseReleaseAction(row.id, row.state, row.address) : null;
+  if (action === "release" && !isOrphan && !release) return;
+  const confirm = release?.confirm ?? {
+    message: t(isOrphan ? "poolSec.messages.orphanRetireMsg" : "poolSec.messages.leaseCommitMsg"),
+    title: t(isOrphan ? "poolSec.messages.orphanRetireTitle" : "poolSec.messages.leaseCommitTitle"),
+  };
   await mutate(async () => {
-    await ElMessageBox.confirm(msg, title);
+    await ElMessageBox.confirm(confirm.message, confirm.title, confirm.options);
     if (!poolViewActive) return false;
-    await request("/pool/leases/" + row.id + "/" + action, "POST");
+    await request(release?.path ?? `/pool/leases/${encodeURIComponent(row.id)}/${action}`, "POST");
+    if (release && poolViewActive) ElMessage.success(tt("已释放邮箱", "Mailbox released"));
   });
 }
 
