@@ -79,3 +79,27 @@ func TestNativeCompletionPendingPreservesActionableError(t *testing.T) {
 		}
 	}
 }
+
+func TestOnboardVerifiedWebRepairExpired(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	err := errors.Join(applefamily.ErrNativeAuthCompletionPending, applefamily.ErrNativeRepairStartExpired, apple.ErrInvalidSession)
+	(&Server{}).writeDeviceFirstError(c, err)
+	var body struct {
+		Error struct {
+			Code      string
+			Message   string
+			MessageZH string `json:"message_zh"`
+			Details   map[string]any
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 503 || body.Error.Code != "NATIVE_AUTH_COMPLETION_PENDING" ||
+		!strings.Contains(body.Error.MessageZH, "网页会话已失效") || !strings.Contains(body.Error.Message, "web session expired") ||
+		body.Error.Details["diagnostic_code"] != "NATIVE_WEB_REPAIR_START_EXPIRED" || body.Error.Details["retry_without_new_code"] != true {
+		t.Fatalf("unexpected response: %s", w.Body.String())
+	}
+}

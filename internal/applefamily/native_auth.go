@@ -101,6 +101,7 @@ type nativeChallenge struct {
 	client                 *applenative.GSAClient
 	state                  *applenative.GSALogin
 	transport              http.RoundTripper
+	failoverProxy          *domain.AccountProxyConfig
 	stopTransport          func()
 	passwordBox            string
 	pushToken              []byte
@@ -415,19 +416,11 @@ func (s *Service) startNativeLoginWithID(ctx context.Context, accountID, adminID
 			return err
 		}
 		s.removeChallenge(accountID)
-		transport, err := s.familyTransport(account)
-		if err != nil {
+		ch = &nativeChallenge{id: challengeID, adminID: adminID, account: account,
+			onboarding: purpose == "device_onboard", initializing: true, expiresAt: s.now().Add(challengeTTL)}
+		if err := s.bindNativeChallengeTransport(ch, account); err != nil {
 			return err
 		}
-		// 池化 transport 由 Service 的 LRU 池统一管理空闲连接，挑战结束时不得误关；
-		// 挑战专属的单次使用克隆体由 ch.client.Close() 经 egressObservedTransport 关闭。
-		var stopTransport func()
-		if !s.isPooledFamilyTransport(transport) {
-			stopTransport = transport.CloseIdleConnections
-		}
-		ch = &nativeChallenge{id: challengeID, adminID: adminID, account: account,
-			transport: observeEgressTransport(s.familyHTTPTransport(transport), true), stopTransport: stopTransport, onboarding: purpose == "device_onboard",
-			initializing: true, expiresAt: s.now().Add(challengeTTL)}
 		keepCalled := false
 		if err := s.lockFamilyAccount(ctx, accountID, func() error {
 			if err := s.checkFamilyAccount(ctx, account); err != nil {
@@ -787,7 +780,7 @@ func (s *Service) populateChallengePhonesFromGSA(ctx context.Context, ch *native
 		ch.phoneDiscoveryDegraded = false
 	}
 	if applyTrustedPhoneDiscovery(ch, discovery, err) {
-		if recordErr := s.RecordTrustedPhonesFromDiscovery(ctx, ch.account, "native", discovery.Phones); recordErr != nil {
+		if recordErr := s.RecordTrustedPhonesFromDiscovery(ctx, ch.egressAccount(), "native", discovery.Phones); recordErr != nil {
 			slog.DebugContext(ctx, "trusted_phone_snapshot_failed", "account_id", accountID, "source", "native")
 		}
 	}
@@ -1023,7 +1016,7 @@ func (s *Service) requestNativeCode(ctx context.Context, accountID, adminID int6
 		if err := ch.validateMethod(method, phoneID); err != nil {
 			return err
 		}
-		if ch.webRepairTermsPending || ch.codeVerified {
+		if ch.resumingCompletion() {
 			return s.withNativeAuthSource(ctx, ch, func() error {
 				ch.method, ch.phoneID = method, phoneID
 				result = ch.result()
@@ -1039,7 +1032,7 @@ func (s *Service) requestNativeCode(ctx context.Context, accountID, adminID int6
 			if repairBridge == nil {
 				return ErrICloudMailBridgeRequired
 			}
-			ctx, finish, err := s.guardEgress(ctx, ch.account)
+			ctx, finish, err := s.guardNativeChallengeEgress(ctx, ch)
 			if err != nil {
 				return err
 			}
@@ -1072,7 +1065,7 @@ func (s *Service) requestNativeCode(ctx context.Context, accountID, adminID int6
 		if now.Before(ch.requestAfter) {
 			return &applenative.RetryError{Kind: applenative.ErrCodeCooldown, After: ch.requestAfter.Sub(now)}
 		}
-		ctx, finish, err := s.guardEgress(ctx, ch.account)
+		ctx, finish, err := s.guardNativeChallengeEgress(ctx, ch)
 		if err != nil {
 			return err
 		}
@@ -1106,7 +1099,7 @@ func (s *Service) requestNativeCode(ctx context.Context, accountID, adminID int6
 				ch.phones = slices.Clone(smsDiscovery.Phones)
 				ch.phoneDiscoveryDegraded = false
 				phoneID = reconcileSMSDiscoveryPhoneID(phoneID, smsDiscovery)
-				if recordErr := s.RecordTrustedPhonesFromDiscovery(ctx, ch.account, "native", smsDiscovery.Phones); recordErr != nil {
+				if recordErr := s.RecordTrustedPhonesFromDiscovery(ctx, ch.egressAccount(), "native", smsDiscovery.Phones); recordErr != nil {
 					slog.DebugContext(ctx, "trusted_phone_snapshot_failed", "account_id", accountID, "source", "native")
 				}
 			}
@@ -1215,7 +1208,7 @@ func (s *Service) verifyNativeCode(ctx context.Context, accountID, adminID int64
 		if err := ch.validateMethod(method, phoneID); err != nil {
 			return err
 		}
-		ctx, finish, err := s.guardEgress(ctx, ch.account)
+		ctx, finish, err := s.guardNativeChallengeEgress(ctx, ch)
 		if err != nil {
 			return err
 		}
@@ -1226,8 +1219,10 @@ func (s *Service) verifyNativeCode(ctx context.Context, accountID, adminID int64
 			}
 			finish(egressErr)
 		}()
-		if err := s.RecordSubmittedCode(ctx, accountID, code); err != nil {
-			return err
+		if !ch.resumingCompletion() {
+			if err := s.RecordSubmittedCode(ctx, accountID, code); err != nil {
+				return err
+			}
 		}
 		if err := s.withNativeAuthSource(ctx, ch, func() error { return nil }); err != nil {
 			return err
@@ -1293,7 +1288,7 @@ func (s *Service) verifyNativeCode(ctx context.Context, accountID, adminID int64
 				clear(plainPassword)
 				if err != nil {
 					if errors.Is(err, applenative.ErrAccountLocked) {
-						s.RecordAccountRiskOutcome(ctx, ch.account, "", err)
+						s.RecordAccountRiskOutcome(ctx, ch.egressAccount(), "", err)
 					}
 					s.removeChallenge(accountID)
 					return err

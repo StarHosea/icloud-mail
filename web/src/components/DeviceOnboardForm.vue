@@ -209,13 +209,21 @@
 
     <div v-else-if="stage === 'verify'" class="device-onboard-form__body">
       <el-alert
+        v-if="completionPending"
+        type="success"
+        :closable="false"
+        show-icon
+        :title="tt('安全验证已通过，设备接入尚未完成。重试时无需再次输入验证码。', 'Verification passed. Retry device setup without entering another code.')"
+      />
+      <el-alert
+        v-else
         type="info"
         :closable="false"
         show-icon
         :title="tt('账号 {email} 已就绪，请完成一次安全验证以绑定虚拟 Mac 受信任设备。', 'Account {email} is ready; complete 2FA once to bind the virtual trusted Mac.', { email: createdAccount?.email || appleLoginId })"
       />
 
-      <div v-if="steps.length" class="device-onboard-form__pipeline">
+      <div v-if="!completionPending && steps.length" class="device-onboard-form__pipeline">
         <el-tag
           v-for="(item, idx) in steps"
           :key="idx"
@@ -228,7 +236,7 @@
       </div>
 
       <el-alert
-        v-if="onboardOwnerBanner"
+        v-if="!completionPending && onboardOwnerBanner"
         :type="onboardOwnerBanner.type"
         :closable="false"
         show-icon
@@ -239,6 +247,7 @@
 
       <el-form label-position="top" :disabled="submitting" style="margin-top: 8px" @submit.prevent="submitVerify">
         <AppleTwoFactorVerifyFields
+          v-if="!completionPending"
           v-model:method="verifyMethod"
           v-model:phone-id="selectedPhoneId"
           v-model:code="verifyCode"
@@ -283,7 +292,7 @@
         <div class="form-actions">
           <el-button :disabled="submitting" @click="goDetail">{{ tt("稍后在详情页完成", "Finish Later in Details") }}</el-button>
           <el-button type="primary" :loading="submitting" @click="verifyMethod === 'circle' ? submitCircle() : submitVerify()">
-            {{ error?.code === "NATIVE_AUTH_COMPLETION_PENDING" ? tt("重试完成接入", "Retry Setup") : verifyMethod === "circle" ? tt("提交配对码", "Submit Pairing Code") : tt("完成验证并上线", "Verify & Activate") }}
+            {{ completionPending ? tt("重试完成接入", "Retry Setup") : verifyMethod === "circle" ? tt("提交配对码", "Submit Pairing Code") : tt("完成验证并上线", "Verify & Activate") }}
           </el-button>
         </div>
       </el-form>
@@ -522,6 +531,7 @@ const steps = ref([]);
 const verifyMethod = ref("trusted_device");
 const selectedPhoneId = ref(0);
 const verifyCode = ref("");
+const completionPending = ref(false);
 const circleId = ref("");
 const pairingCode = ref("");
 const requestAfter = ref(null);
@@ -723,7 +733,7 @@ async function fillOnboardLocalCode() {
 async function submitVerify() {
   if (unmounted || submitting.value || requestingCode.value) return;
   const challenge = challengeId.value;
-  if (!/^\d{6}$/.test(verifyCode.value.trim())) {
+  if (!completionPending.value && !/^\d{6}$/.test(verifyCode.value.trim())) {
     error.value = new Error(tt("请输入 6 位数字验证码", "Enter a 6-digit verification code"));
     return;
   }
@@ -734,7 +744,7 @@ async function submitVerify() {
       createdAccount.value.id,
       {
         challenge_id: challengeId.value,
-        code: verifyCode.value.trim(),
+        code: completionPending.value ? "" : verifyCode.value.trim(),
         method: verifyMethod.value,
         phone_id: verifyMethod.value === "sms" ? selectedPhoneId.value : undefined,
       },
@@ -746,6 +756,7 @@ async function submitVerify() {
       res?.status === "two_factor_required" ||
       (res?.challengeId && res?.status !== "authenticated" && res?.status !== "ready")
     ) {
+      completionPending.value = false;
       challengeId.value = res.challengeId || challengeId.value;
       if (res.verification) {
         verification.value = res.verification;
@@ -762,6 +773,10 @@ async function submitVerify() {
     emit("completed", createdAccount.value);
   } catch (e) {
     if (unmounted || stage.value !== "verify" || challengeId.value !== challenge) return;
+    if (e?.code === "NATIVE_AUTH_COMPLETION_PENDING") {
+      completionPending.value = true;
+      verifyCode.value = "";
+    }
     error.value = normalizeNativeAuthError(e, {
       action: "verify",
       method: verifyMethod.value,

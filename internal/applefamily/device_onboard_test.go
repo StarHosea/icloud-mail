@@ -23,6 +23,7 @@ import (
 	"icloud-api/internal/applenative"
 	"icloud-api/internal/config"
 	"icloud-api/internal/domain"
+	"icloud-api/internal/netproxy"
 	"icloud-api/internal/secure"
 	"icloud-api/internal/store"
 )
@@ -609,6 +610,43 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 		okDelegatePlist := `<plist version="1.0"><dict><key>dsid</key><string>99887766</string><key>delegates</key><dict><key>com.apple.mobileme</key><dict><key>status</key><integer>0</integer><key>service-data</key><dict><key>tokens</key><dict><key>mmeAuthToken</key><string>mme-d1-token</string></dict><key>appleAccountInfo</key><dict><key>primaryEmail</key><string>` + email + `</string></dict></dict></dict></dict></dict></plist>`
 		const okPlist = `<plist version="1.0"><dict><key>Response</key><dict><key>Status</key><dict><key>ec</key><integer>0</integer></dict></dict></dict></plist>`
 
+		// Reproduce an automatic proxy switch between a verified OTP and a
+		// retry of the expired Web repair step.
+		failover := errors.Is(completionErr, ErrNativeRepairStartExpired)
+		profiles := newFakePhase2Repo()
+		setRoute := func(rev int64, endpoint string) {
+			ct, err := cipher.EncryptAccountProxyValue(fix.account.ID, "endpoint", endpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fix.account.Proxy = &domain.AccountProxyConfig{AccountID: fix.account.ID, Enabled: true, Revision: rev, EndpointCiphertext: ct}
+			repo.fakeDeviceRepo.mu.Lock()
+			repo.accounts[fix.account.ID] = fix.account
+			repo.fakeDeviceRepo.mu.Unlock()
+			identity, err := svc.egressIdentityForAccount(fix.account)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profiles.profiles[fix.account.ID] = domain.ProxyEgressProfile{AccountID: fix.account.ID, RouteFingerprint: identity.Fingerprint(), CountryCode: "HK", IPType: domain.ProxyIPTypeUnknown, ASOrg: "Comcast", MatchStatus: domain.GeoMatchStatusMatched, ProbedAt: now}
+		}
+		if failover {
+			ctx = netproxy.WithManualEgress(ctx)
+			svc.repo = struct {
+				*liveDTestRepo
+				proxyEgressProfileRepository
+			}{repo, profiles}
+			policy := domain.DefaultAntiBanPolicy()
+			policy.BlockDatacenterSensitive = true
+			if _, err := svc.UpdateAntiBanPolicy(ctx, policy, "test"); err != nil {
+				t.Fatal(err)
+			}
+			setRoute(1, "http://127.0.0.1:18081")
+			svc.SetProxyGeoProbeHooks([]string{"https://geo.test/"}, func(context.Context, netproxy.Config, string) (int, []byte, error) {
+				t.Fatal("current route already has a profile")
+				return 0, nil, nil
+			})
+		}
+
 		var postdataCalls atomic.Int32
 		var verifyCalls atomic.Int32
 		var delegateCalls atomic.Int32
@@ -667,7 +705,12 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 				return nil, nil
 			}
 		})
-		installMockAppleRoundTripper(t, svc, fix.account, rt)
+		installMockAppleRoundTripper(t, svc, fix.account, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if failover && !completionUnavailable {
+				t.Fatal("retry reused the old proxy transport")
+			}
+			return rt(r)
+		}))
 
 		tr, err := svc.familyTransport(fix.account)
 		if err != nil {
@@ -740,6 +783,20 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 			if err != nil || row.Status != "pending" {
 				t.Fatalf("challenge must remain pending: %+v %v", row, err)
 			}
+			if failover {
+				setRoute(2, "http://127.0.0.1:18082")
+				svc.RecordAutomaticProxyFailover(fix.account.ID, 1, 2)
+				installMockAppleRoundTripper(t, svc, fix.account, rt)
+				profile := profiles.profiles[fix.account.ID]
+				profile.IPType = domain.ProxyIPTypeDatacenter
+				profiles.profiles[fix.account.ID] = profile
+				_, err = svc.VerifyDeviceOnboard(ctx, fix.account.ID, adminID, challengeID, "", "", 0)
+				if !errors.Is(err, ErrDatacenterSensitiveBlocked) || errors.Is(err, ErrProxyGeoNotReady) {
+					t.Fatalf("expected current proxy policy, got %v", err)
+				}
+				profile.IPType = domain.ProxyIPTypeUnknown
+				profiles.profiles[fix.account.ID] = profile
+			}
 			completionUnavailable = false
 		}
 
@@ -752,7 +809,11 @@ func TestDeviceOnboardVerifyNo409RaceWithRegisteredAPSAndAutoLogin(t *testing.T)
 				t.Fatalf("VerifyNativeCode status=%q want authenticated", authRes.Status)
 			}
 		} else {
-			res, err := svc.VerifyDeviceOnboard(ctx, fix.account.ID, adminID, challengeID, "123456", applenative.MethodTrustedDevice, 0)
+			code := "123456"
+			if completionErr != nil {
+				code = ""
+			}
+			res, err := svc.VerifyDeviceOnboard(ctx, fix.account.ID, adminID, challengeID, code, applenative.MethodTrustedDevice, 0)
 			if err != nil {
 				t.Fatalf("VerifyDeviceOnboard must not fail with 409/ErrNativeAccountChanged: %v", err)
 			}

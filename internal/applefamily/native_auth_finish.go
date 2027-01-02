@@ -27,11 +27,11 @@ var ErrNativeAuthCompletionPending = errors.New("NATIVE_AUTH_COMPLETION_PENDING"
 
 // Only a failed Web repair start after verified native 2FA may be restarted.
 // Never reuse an expired Web challenge or treat repair as completed.
-var errRepairStartExpired = errors.New("post-2FA web repair start expired")
+var ErrNativeRepairStartExpired = errors.New("post-2FA web repair start expired")
 
 func repairStartError(err error, verified bool, status string) error {
 	if verified && status == "" && (errors.Is(err, hmesync.ErrSessionExpired) || errors.Is(err, apple.ErrInvalidSession)) {
-		return errors.Join(errRepairStartExpired, err)
+		return errors.Join(ErrNativeRepairStartExpired, err)
 	}
 	return err
 }
@@ -44,7 +44,7 @@ func retryableNativeCompletionError(err error) bool {
 		errors.Is(err, store.ErrNativeAccountChanged) {
 		return false
 	}
-	if errors.Is(err, errRepairStartExpired) {
+	if errors.Is(err, ErrNativeRepairStartExpired) {
 		return !isFatalSetupAccountIdentityError(err) && !isFatalTermsBridgeError(err) &&
 			!errors.Is(err, hmesync.ErrAccountActionRequired) && !errors.Is(err, apple.ErrTermsRequired) &&
 			!errors.Is(err, applenative.ErrRiskBlocked) && !errors.Is(err, applenative.ErrAccountRepairRequired)
@@ -401,10 +401,11 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 	if existingRegion, _ := ctx.Value(nativeRegionContextKey{}).(string); strings.TrimSpace(existingRegion) == "" && strings.TrimSpace(ch.region) != "" {
 		ctx = context.WithValue(ctx, nativeRegionContextKey{}, strings.TrimSpace(ch.region))
 	}
-	riskRegion := s.resolveAccountNativeRegion(ctx, ch.account.ID)
+	account := ch.egressAccount()
+	riskRegion := s.resolveAccountNativeRegion(ctx, account.ID)
 	abortWithRisk := func(err error) (NativeAuthResult, error) {
 		if err != nil {
-			s.RecordAccountRiskOutcome(ctx, ch.account, riskRegion, err)
+			s.RecordAccountRiskOutcome(ctx, account, riskRegion, err)
 		}
 		return NativeAuthResult{}, err
 	}
@@ -500,7 +501,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 		state, loginErr := loginAfter2FA()
 		if errors.Is(loginErr, applenative.ErrAccountRepairRequired) {
 			if repairBridge := s.accountRepairBridge(); repairBridge != nil {
-				if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, ch.account); paceErr != nil {
+				if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, account); paceErr != nil {
 					return NativeAuthResult{}, paceErr
 				}
 				res, bridgeErr := repairBridge.BridgeStartAccountRepair(ctx, ch.adminID, ch.account.ID, string(plainPassword), false, ch.localCodeEligible, riskRegion, "")
@@ -594,11 +595,10 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 	if err != nil {
 		return NativeAuthResult{}, err
 	}
-	if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, ch.account); paceErr != nil {
+	if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, account); paceErr != nil {
 		return NativeAuthResult{}, paceErr
 	}
 	state := ch.state
-	account := ch.account
 	appleID := accountAppleLoginID(account)
 	if web2FAVerified || ran2SVTrust || ranReloginAfter2FA {
 		slog.InfoContext(ctx, "apple_native_post_2fa_tokens_ready",
@@ -650,7 +650,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 			bootstrappedMailbox = existing
 			return nil
 		}
-		if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, ch.account); paceErr != nil {
+		if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, account); paceErr != nil {
 			return paceErr
 		}
 		claimedMail, nativeMailErr := s.bootstrapFirstICloudMailboxNatively(ctx, account, state, ch.transport, activeHeaders, ch.client.Headers, &delegate)
@@ -688,7 +688,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 				plainPassword = dec
 			}
 		}
-		if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, ch.account); paceErr != nil {
+		if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, account); paceErr != nil {
 			return paceErr
 		}
 		bootCtx := ctx
@@ -765,7 +765,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 					plainPassword = dec
 				}
 			}
-			if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, ch.account); paceErr != nil {
+			if paceErr := s.WaitSensitiveOpPaceForAccount(ctx, account); paceErr != nil {
 				return NativeAuthResult{}, paceErr
 			}
 			termsRegion := resolveNativeDelegateTermsRegion(err, riskRegion)
@@ -804,7 +804,7 @@ func (s *Service) finishNativeLogin(ctx context.Context, ch *nativeChallenge) (r
 	if err != nil {
 		if code := applenative.DelegateDiagnosticCode(err); code != "" {
 			if saveErr := s.checkpointVerifiedNativeRoot(ctx, ch, code); saveErr != nil {
-				s.RecordAccountRiskOutcome(ctx, ch.account, riskRegion, err)
+				s.RecordAccountRiskOutcome(ctx, account, riskRegion, err)
 				return NativeAuthResult{}, saveErr
 			}
 		}

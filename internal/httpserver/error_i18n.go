@@ -10,6 +10,8 @@ func containsCJK(s string) bool {
 }
 
 var exactZhToEnErrors = map[string]string{
+	"验证码已通过，但后续的 Apple 网页会话已失效。请在当前验证会话过期前点击「重试完成接入」，无需重新获取验证码": "Your verification code was accepted, but the Apple web session expired. Select Retry Setup before this verification session expires. You do not need a new code.",
+	"当前代理出口的检测结果尚不可用，请稍后重试。若仍未恢复，请在代理设置中重新检测":                   "The current proxy's exit check is unavailable. Try again shortly. If this persists, run the check again in Proxy Settings.",
 	"Apple 拒绝修改隐藏邮箱转发目标（错误码 -26115）：该账号在 Apple 侧尚未初始化隐藏邮箱档案（常见于未初始化过隐藏邮箱或“通过 Apple 登录”的白板免费账号）；请将其加入家庭组共享存储或开通 iCloud+ 后创建首个隐藏邮箱，之后即可正常切换转发目标":                             "Apple rejected the forwarding change (-26115). Hide My Email has not been initialized. Check iCloud+ or shared family storage and create your first alias before trying again.",
 	"Apple Store 拒绝本次登录（MZFinance 5005）：该 Apple ID 尚未在苹果真机 App Store 完成首次登录与条款/账单检查，或触发了商店侧安全限制；协议层无法绕过此账号检查，请先在真机 App Store 登录并免费获取任意 App 完成检查后再重试，或更换已激活过 App Store 的账号": "Apple Store rejected this sign-in (MZFinance 5005). Sign in to the App Store on an Apple device, review the terms and billing details, then try again.",
 	"验证码已通过，Apple 返回服务器问题，暂时无法完成登录。请稍后在当前验证会话过期前重试，无需重新获取验证码":                                                                                                              "Your verification code was accepted. Apple reported a server problem. Try again later before this session expires. You do not need a new code.",

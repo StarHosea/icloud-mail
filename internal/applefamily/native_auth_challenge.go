@@ -337,6 +337,67 @@ func sameNativeAccount(before, now domain.Account) bool {
 		proxyRevision(before) == proxyRevision(now)
 }
 
+// A new Web repair challenge still requires its own code after native 2FA.
+func (ch *nativeChallenge) resumingCompletion() bool {
+	return ch.webRepairTermsPending || (ch.codeVerified && ch.webRepairChallengeID == "")
+}
+
+// Keep the original challenge binding immutable for source checks and eviction.
+// Only the serialized native operation uses the replacement route.
+func (ch *nativeChallenge) egressAccount() domain.Account {
+	account := ch.account
+	if ch.failoverProxy != nil {
+		account.Proxy = ch.failoverProxy
+	}
+	return account
+}
+
+func (s *Service) bindNativeChallengeTransport(ch *nativeChallenge, account domain.Account) error {
+	transport, err := s.familyTransport(account)
+	if err != nil {
+		return err
+	}
+	next := observeEgressTransport(s.familyHTTPTransport(transport), true)
+	if ch.client != nil {
+		ch.client.ReplaceTransport(next)
+	}
+	if ch.stopTransport != nil {
+		ch.stopTransport()
+		ch.stopTransport = nil
+	}
+	// The service owns pooled connections. The GSA client owns its single-use clone.
+	if !s.isPooledFamilyTransport(transport) {
+		ch.stopTransport = transport.CloseIdleConnections
+	}
+	ch.transport = next
+	return nil
+}
+
+func (s *Service) guardNativeChallengeEgress(ctx context.Context, ch *nativeChallenge) (context.Context, func(error), error) {
+	account := ch.egressAccount()
+	if s.effectiveProxyRevision(account) == proxyRevision(account) {
+		return s.guardEgress(ctx, account)
+	}
+	current, err := s.repo.GetAccount(ctx, account.ID)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if current.ID != account.ID || !s.sameNativeAccountAllowingFailover(account, current) ||
+		current.MailboxConfigVersion != account.MailboxConfigVersion || current.Proxy == nil || !current.Proxy.Enabled {
+		return ctx, nil, ErrChallengeExpired
+	}
+	guarded, finish, err := s.guardEgress(ctx, current)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if err := s.bindNativeChallengeTransport(ch, current); err != nil {
+		finish(err)
+		return ctx, nil, err
+	}
+	ch.failoverProxy = current.Proxy
+	return guarded, finish, nil
+}
+
 func (s *Service) checkedChallenge(ctx context.Context, accountID, adminID int64, id string) (*nativeChallenge, error) {
 	if err := s.validatePublishedChallenge(ctx, id, adminID); err != nil {
 		return nil, err

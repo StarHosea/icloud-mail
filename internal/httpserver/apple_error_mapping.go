@@ -63,7 +63,10 @@ func writeNativeAuthCompletionPending(c *gin.Context, err error) bool {
 	}
 	msg := "验证码已通过，后续 Apple 接入尚未完成。请在当前验证会话过期前点击「重试完成接入」，无需重新获取验证码"
 	details := gin.H{"verification_completed": true, "retry_without_new_code": true}
-	if applenative.DelegateUpstreamReason(err) == "server_blocking_signin" {
+	if errors.Is(err, applefamily.ErrNativeRepairStartExpired) {
+		msg = "验证码已通过，但后续的 Apple 网页会话已失效。请在当前验证会话过期前点击「重试完成接入」，无需重新获取验证码"
+		details["diagnostic_code"] = "NATIVE_WEB_REPAIR_START_EXPIRED"
+	} else if applenative.DelegateUpstreamReason(err) == "server_blocking_signin" {
 		msg = "验证码已通过，Apple 返回服务器问题，暂时无法完成登录。请稍后在当前验证会话过期前重试，无需重新获取验证码"
 		details["diagnostic_code"] = applenative.DelegateDiagnosticCode(err)
 		details["upstream_reason"] = applenative.DelegateUpstreamReason(err)
@@ -121,7 +124,7 @@ var appleAntiBanRules = []appleAntiBanRule{
 		target:  applefamily.ErrProxyGeoNotReady,
 		status:  http.StatusConflict,
 		code:    "PROXY_GEO_NOT_READY",
-		message: "代理出口尚未检测成功，请在代理设置中检测当前代理后再连接",
+		message: "当前代理出口的检测结果尚不可用，请稍后重试。若仍未恢复，请在代理设置中重新检测",
 	},
 	{
 		target:  applefamily.ErrCrossRegionSensitiveBlocked,

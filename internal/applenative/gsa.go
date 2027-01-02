@@ -344,6 +344,13 @@ func NewGSAClient(transport http.RoundTripper, timeout time.Duration, headers fu
 	}}
 }
 
+// ReplaceTransport switches routes between serialized challenge operations,
+// retaining the cookie jar, device identity and authentication state.
+func (c *GSAClient) ReplaceTransport(transport http.RoundTripper) {
+	c.client.CloseIdleConnections()
+	c.client.Transport = wrapNativeAppleTransport(transport)
+}
+
 func (c *GSAClient) Close() {
 	c.pushToken = ""
 	c.client.CloseIdleConnections()
