@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -56,7 +57,7 @@ func (s *Store) UpdateAuthChallengeVerification(ctx context.Context, source Auth
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := s.challengeCurrentTx(ctx, tx, source); err != nil {
+	if err := s.challengeCurrentTx(ctx, tx, source, isApprovalChallengePurpose(source.Purpose)); err != nil {
 		return err
 	}
 	result, err := s.txExecContext(ctx, tx, `UPDATE auth_challenges SET summary_json=?,channel=? WHERE challenge_id=? AND account_id=? AND initiator_admin_id=? AND purpose=? AND status='pending' AND expires_at>? AND session_revision=? AND device_generation=? AND owner_epoch=? AND summary_json=?`, summary, channel,
@@ -264,8 +265,12 @@ func (s *Store) SaveAuthChallenge(ctx context.Context, c AuthChallenge) error {
 	return nil
 }
 
-func (s *Store) challengeCurrentTx(ctx context.Context, tx *sql.Tx, c AuthChallenge) error {
-	if c.OwnerEpoch > 0 {
+func isApprovalChallengePurpose(purpose string) bool {
+	return purpose == "aps_approval" || purpose == "circle_pairing"
+}
+
+func (s *Store) challengeCurrentTx(ctx context.Context, tx *sql.Tx, c AuthChallenge, enforceLease bool) error {
+	if enforceLease && c.OwnerEpoch > 0 {
 		lease, err := s.accountLeaseTx(ctx, tx, c.AccountID)
 		if err != nil {
 			return err
@@ -287,6 +292,81 @@ func (s *Store) challengeCurrentTx(ctx context.Context, tx *sql.Tx, c AuthChalle
 	return nil
 }
 
+// AdvancePendingAuthChallengeProxyRevision updates proxy_revision in pending
+// non-APS auth challenge summaries when automatic proxy failover rotates an
+// account route from fromRev to toRev.
+func (s *Store) AdvancePendingAuthChallengeProxyRevision(ctx context.Context, accountID, fromRev, toRev int64) error {
+	if accountID <= 0 || fromRev <= 0 || toRev <= fromRev {
+		return nil
+	}
+	tx, err := s.beginDeviceFirstTx(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	type pendingRow struct {
+		challengeID string
+		summaryJSON string
+	}
+	rows, err := s.txQueryContext(ctx, tx, `SELECT challenge_id, summary_json FROM auth_challenges
+		WHERE account_id=? AND status='pending'
+		AND purpose IN ('native_login','device_onboard','store_login','family_member_add','account_web','icloud_web')`, accountID)
+	if err != nil {
+		return err
+	}
+	var pending []pendingRow
+	for rows.Next() {
+		var item pendingRow
+		if scanErr := rows.Scan(&item.challengeID, &item.summaryJSON); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		pending = append(pending, item)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return closeErr
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, item := range pending {
+		var summary map[string]any
+		dec := json.NewDecoder(strings.NewReader(item.summaryJSON))
+		dec.UseNumber()
+		if err := dec.Decode(&summary); err != nil || summary == nil {
+			continue
+		}
+		rawRev, ok := summary["proxy_revision"]
+		if !ok {
+			continue
+		}
+		var rev int64
+		switch v := rawRev.(type) {
+		case json.Number:
+			parsed, parseErr := strconv.ParseInt(v.String(), 10, 64)
+			if parseErr != nil {
+				continue
+			}
+			rev = parsed
+		default:
+			continue
+		}
+		if rev != fromRev {
+			continue
+		}
+		summary["proxy_revision"] = toRev
+		encoded, err := json.Marshal(summary)
+		if err != nil {
+			return err
+		}
+		if _, err := s.txExecContext(ctx, tx, `UPDATE auth_challenges SET summary_json=? WHERE challenge_id=? AND status='pending' AND summary_json=?`,
+			string(encoded), item.challengeID, item.summaryJSON); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) saveAuthChallengeTx(ctx context.Context, tx *sql.Tx, c AuthChallenge) error {
 	if c.ChallengeID == "" || strings.TrimSpace(c.Purpose) == "" || strings.TrimSpace(c.Channel) == "" || c.InitiatorAdminID < 0 || c.OwnerEpoch < 0 || c.SessionRevision < 0 || c.DeviceGeneration < 0 {
 		return ErrDeviceFirstInput
@@ -303,7 +383,7 @@ func (s *Store) saveAuthChallengeTx(ctx context.Context, tx *sql.Tx, c AuthChall
 	if !json.Valid([]byte(c.SummaryJSON)) {
 		return ErrDeviceFirstInput
 	}
-	if err := s.challengeCurrentTx(ctx, tx, c); err != nil {
+	if err := s.challengeCurrentTx(ctx, tx, c, true); err != nil {
 		return err
 	}
 	if _, err := s.cleanupAccountAuthChallengesTx(ctx, tx, c.AccountID); err != nil {
@@ -357,7 +437,7 @@ func (s *Store) ResolveAuthChallenge(ctx context.Context, id string, resolverAdm
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := s.challengeCurrentTx(ctx, tx, c); err != nil {
+	if err := s.challengeCurrentTx(ctx, tx, c, isApprovalChallengePurpose(c.Purpose)); err != nil {
 		return err
 	}
 	now := deviceFirstMillis(s.now())

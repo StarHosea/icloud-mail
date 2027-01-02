@@ -542,18 +542,54 @@ func (s *Service) RegisterSystemChallenge(ctx context.Context, id string, accoun
 	}); ok {
 		lease, e := r.GetAccountLease(ctx, accountID)
 		if e == nil {
-			if lease.Draining || !lease.ClosedAckAt.IsZero() || !lease.LeaseUntil.After(s.now()) {
-				return row, ErrChallengeExpired
+			if lease.OwnerID != "" && !lease.Draining && lease.ClosedAckAt.IsZero() && lease.LeaseUntil.After(s.now()) {
+				row.OwnerEpoch = lease.OwnerEpoch
 			}
-			row.OwnerEpoch = lease.OwnerEpoch
 		} else if !errors.Is(e, store.ErrNotFound) {
 			return row, e
 		}
 	}
 	if err := repo.SaveAuthChallenge(ctx, row); err != nil {
+		if row.OwnerEpoch > 0 && errors.Is(err, store.ErrNotFound) {
+			if existing, readErr := repo.GetAuthChallenge(ctx, id); readErr != nil {
+				if errors.Is(readErr, store.ErrNotFound) {
+					row.OwnerEpoch = 0
+					if retryErr := repo.SaveAuthChallenge(ctx, row); retryErr != nil {
+						return row, retryErr
+					}
+					return row, nil
+				}
+			} else if existing.AccountID == accountID && existing.InitiatorAdminID == adminID && existing.Purpose == purpose {
+				return existing, nil
+			}
+		}
 		return row, err
 	}
 	return row, nil
+}
+
+func (s *Service) leaseMatchesChallenge(ctx context.Context, row store.AuthChallenge) (bool, error) {
+	if row.OwnerEpoch <= 0 {
+		return false, nil
+	}
+	r, ok := s.repo.(interface {
+		GetAccountLease(context.Context, int64) (store.AccountRuntimeLease, error)
+	})
+	if !ok {
+		return true, nil
+	}
+	lease, err := r.GetAccountLease(ctx, row.AccountID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return lease.OwnerID != "" &&
+		lease.OwnerEpoch == row.OwnerEpoch &&
+		!lease.Draining &&
+		lease.ClosedAckAt.IsZero() &&
+		lease.LeaseUntil.After(s.now()), nil
 }
 
 func (s *Service) registeredChallenge(ctx context.Context, id string, adminID int64) (store.AuthChallenge, challengeSummary, error) {
@@ -566,10 +602,20 @@ func (s *Service) registeredChallenge(ctx context.Context, id string, adminID in
 		return row, challengeSummary{}, err
 	}
 	var summary challengeSummary
-	if row.Status != "pending" || adminID > 0 && row.InitiatorAdminID != adminID {
+	if row.Status != "pending" {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", row.AccountID, "challenge_id", row.ChallengeID, "purpose", row.Purpose, "reason", "status_not_pending", "status", row.Status)
 		return row, summary, ErrChallengeExpired
 	}
-	if json.Unmarshal([]byte(row.SummaryJSON), &summary) != nil || !s.now().Before(row.ExpiresAt) {
+	if adminID > 0 && row.InitiatorAdminID != adminID {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", row.AccountID, "challenge_id", row.ChallengeID, "purpose", row.Purpose, "reason", "admin_mismatch")
+		return row, summary, ErrChallengeExpired
+	}
+	if json.Unmarshal([]byte(row.SummaryJSON), &summary) != nil {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", row.AccountID, "challenge_id", row.ChallengeID, "purpose", row.Purpose, "reason", "invalid_summary")
+		return row, summary, s.staleChallenge(ctx, row)
+	}
+	if !s.now().Before(row.ExpiresAt) {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", row.AccountID, "challenge_id", row.ChallengeID, "purpose", row.Purpose, "reason", "ttl_expired")
 		return row, summary, s.staleChallenge(ctx, row)
 	}
 	batch, _ := ctx.Value(challengeAccountsKey{}).(map[int64]store.ChallengeAccount)
@@ -582,8 +628,10 @@ func (s *Service) registeredChallenge(ctx context.Context, id string, adminID in
 		}
 	}
 	isApproval := row.Purpose == "aps_approval" || row.Purpose == "circle_pairing"
-	if summary.LoginID != accountAppleLoginID(account) || summary.ProxyRevision != proxyRevision(account) ||
+	proxyOK := summary.ProxyRevision == proxyRevision(account) || (!isApproval && s.isAutomaticProxyFailover(row.AccountID, summary.ProxyRevision, proxyRevision(account)))
+	if summary.LoginID != accountAppleLoginID(account) || !proxyOK ||
 		(!isApproval && summary.AccountRevision != account.MailboxConfigVersion) {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", row.AccountID, "challenge_id", row.ChallengeID, "purpose", row.Purpose, "reason", "identity_or_proxy_changed")
 		return row, summary, s.staleChallenge(ctx, row)
 	}
 	if repo, ok := s.repo.(interface {
@@ -606,23 +654,18 @@ func (s *Service) registeredChallenge(ctx context.Context, id string, adminID in
 			return row, summary, err
 		}
 		if row.DeviceGeneration != generation.GenerationNo || (generation.GenerationNo > 0 && generation.Status != "active" && generation.Status != "candidate") {
+			slog.WarnContext(ctx, "auth_challenge_expired", "account_id", row.AccountID, "challenge_id", row.ChallengeID, "purpose", row.Purpose, "reason", "generation_changed")
 			return row, summary, s.staleChallenge(ctx, row)
 		}
 	}
-	if row.OwnerEpoch > 0 {
-		if r, ok := s.repo.(interface {
-			GetAccountLease(context.Context, int64) (store.AccountRuntimeLease, error)
-		}); ok {
-			lease, e := r.GetAccountLease(ctx, row.AccountID)
-			if e == nil && (lease.OwnerEpoch != row.OwnerEpoch || lease.Draining || !lease.LeaseUntil.After(s.now()) || !lease.ClosedAckAt.IsZero()) {
-				return row, summary, s.staleChallenge(ctx, row)
-			}
-			if errors.Is(e, store.ErrNotFound) {
-				return row, summary, s.staleChallenge(ctx, row)
-			}
-			if e != nil {
-				return row, summary, e
-			}
+	if isApproval && row.OwnerEpoch > 0 {
+		matched, e := s.leaseMatchesChallenge(ctx, row)
+		if e != nil {
+			return row, summary, e
+		}
+		if !matched {
+			slog.WarnContext(ctx, "auth_challenge_expired", "account_id", row.AccountID, "challenge_id", row.ChallengeID, "purpose", row.Purpose, "reason", "lease_changed")
+			return row, summary, s.staleChallenge(ctx, row)
 		}
 	}
 	return row, summary, nil
@@ -693,6 +736,11 @@ func (s *Service) WaitLocalCode(ctx context.Context, accountID int64, id string,
 			return "", err
 		}
 		if row.AccountID != accountID || !summary.SystemInitiated || row.SessionRevision != sessionRevision || row.OwnerEpoch != ownerEpoch || row.SessionRevision <= 0 || row.OwnerEpoch <= 0 || row.Purpose == "aps_approval" || row.Purpose == "circle_pairing" {
+			return "", ErrLocalCodeUnavailable
+		}
+		if matched, matchErr := s.leaseMatchesChallenge(ctx, row); matchErr != nil {
+			return "", matchErr
+		} else if !matched {
 			return "", ErrLocalCodeUnavailable
 		}
 		if row.Channel == "sms" {
@@ -983,8 +1031,10 @@ func (s *Service) challengeViews(ctx context.Context, repo challengeRepository, 
 		if !s.now().Before(row.ExpiresAt) && view.Status == "pending" {
 			view.Status = "expired"
 		}
-		if live && view.Status == "pending" && row.OwnerEpoch > 0 && summary.SystemInitiated && row.Channel != "sms" && s.sidecar != nil {
-			view.CanUseLocalCode = data.APS.DeviceRegistered && data.APS.CertNotAfter.After(s.now())
+		if live && view.Status == "pending" && row.OwnerEpoch > 0 && summary.SystemInitiated && row.Channel != "sms" && s.sidecar != nil && data.APS.DeviceRegistered && data.APS.CertNotAfter.After(s.now()) {
+			if matched, matchErr := s.leaseMatchesChallenge(ctx, row); matchErr == nil && matched {
+				view.CanUseLocalCode = true
+			}
 		}
 		result = append(result, view)
 	}

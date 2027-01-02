@@ -436,6 +436,7 @@ func (s *Store) CleanupStaleAccountLeases(ctx context.Context, owner string) err
 	}
 	if _, err := s.execContext(ctx, `UPDATE auth_challenges SET status='expired', resolved_at=?
 		WHERE status='pending'
+		  AND (purpose IN ('aps_approval','circle_pairing') OR initiator_admin_id=0)
 		  AND `+fmt.Sprintf(disabledUnauthenticatedAccount, "auth_challenges"), nowMs); err != nil {
 		return err
 	}

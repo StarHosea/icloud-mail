@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"icloud-api/internal/domain"
@@ -709,25 +708,6 @@ func (s *Store) publishArchiveBytes(raw []byte, finalPath, relative string) (sta
 	}
 	removeTemporary = false
 	return stagedArchiveContent{path: filepath.ToSlash(relative), bytes: int64(len(raw)), sha256: digestText, created: true}, nil
-}
-
-func fdatasyncFile(file *os.File) error {
-	rawConn, err := file.SyscallConn()
-	if err != nil {
-		return file.Sync()
-	}
-	var syncErr error
-	if ctrlErr := rawConn.Control(func(fd uintptr) {
-		for {
-			syncErr = syscall.Fdatasync(int(fd))
-			if !errors.Is(syncErr, syscall.EINTR) {
-				return
-			}
-		}
-	}); ctrlErr != nil {
-		return ctrlErr
-	}
-	return syncErr
 }
 
 func writeAndSyncTempFile(file *os.File, raw []byte) error {

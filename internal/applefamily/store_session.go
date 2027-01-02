@@ -818,7 +818,7 @@ func (s *Service) saveStoreIdentity(ctx context.Context, account domain.Account,
 		row.ExpectedAutoLoginRevision = savedRevision[0]
 	}
 	row.ExpectedCiphertext, _ = ctx.Value(storeExpectedContextKey{}).(*string)
-	if err := s.repo.SaveAppleStoreSession(ctx, row, proxyRevision(account)); err != nil {
+	if err := s.repo.SaveAppleStoreSession(ctx, row, s.effectiveProxyRevision(account)); err != nil {
 		return StoreSession{AuthAttempts: identity.Attempts}, err
 	}
 	s.notifyRuntimePlanChanged(account.ID)

@@ -400,6 +400,9 @@ func (s *Server) adminChallenge(c *gin.Context, permission string) (store.AuthCh
 	row, err := s.store.GetAuthChallenge(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if s.logger != nil {
+				s.logger.Warn("auth_challenge_expired", "challenge_id", id, "request_id", requestID(c), "reason", "not_found")
+			}
 			writeAdminAPIError(c, 410, "APPLE_CHALLENGE_EXPIRED", "验证会话已过期，请重新发起登录")
 			return row, false
 		}

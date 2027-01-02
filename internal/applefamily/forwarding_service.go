@@ -694,7 +694,7 @@ func (s *Service) SwitchForwardRoute(ctx context.Context, accountID int64, input
 		if lockErr != nil {
 			return lockErr
 		}
-		if !sameNativeAccount(account, current) {
+		if !s.sameNativeAccountAllowingFailover(account, current) {
 			return ErrChallengeExpired
 		}
 		latest, lockErr := repo.GetForwardRoute(ctx, accountID, input.RouteID)
@@ -733,7 +733,7 @@ func (s *Service) SwitchForwardRoute(ctx context.Context, accountID int64, input
 		if lockErr != nil {
 			return lockErr
 		}
-		if !sameNativeAccount(account, current) {
+		if !s.sameNativeAccountAllowingFailover(account, current) {
 			return ErrChallengeExpired
 		}
 		minutes := input.DrainMinutes

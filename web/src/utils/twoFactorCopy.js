@@ -722,8 +722,8 @@ export function normalizeNativeAuthError(
     return wrapActionableError(
       error,
       tt(
-        "验证已超时（超过 10 分钟），请重新输入密码登录。",
-        "Verification timed out (over 10 min). Sign in again with your password.",
+        "验证会话已失效或超时，请重新输入密码登录。",
+        "Verification session expired or was invalidated. Sign in again with your password.",
       ),
     );
   }

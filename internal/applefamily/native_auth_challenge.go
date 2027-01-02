@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -193,7 +194,108 @@ func (s *Service) Close() {
 	}
 }
 
+// RecordAutomaticProxyFailover records a pool failover transition (fromRev -> toRev)
+// so active interactive challenges survive automatic proxy rotation without mutating ch.account.
+func (s *Service) RecordAutomaticProxyFailover(accountID, fromRev, toRev int64) {
+	if s == nil || accountID <= 0 || fromRev <= 0 || toRev <= fromRev {
+		return
+	}
+	s.challengeMu.Lock()
+	defer s.challengeMu.Unlock()
+	if s.autoProxyFailovers == nil {
+		s.autoProxyFailovers = make(map[int64]map[int64]int64)
+	}
+	chain := s.autoProxyFailovers[accountID]
+	if chain == nil {
+		chain = make(map[int64]int64)
+		s.autoProxyFailovers[accountID] = chain
+	}
+	chain[fromRev] = toRev
+	for len(chain) > 32 {
+		var oldest int64
+		first := true
+		for k := range chain {
+			if first || k < oldest {
+				oldest = k
+				first = false
+			}
+		}
+		delete(chain, oldest)
+	}
+}
+
+// ClearAutomaticProxyFailover drops recorded automatic failover transitions for accountID
+// (e.g. after manual proxy edit or removal).
+func (s *Service) ClearAutomaticProxyFailover(accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.challengeMu.Lock()
+	delete(s.autoProxyFailovers, accountID)
+	s.challengeMu.Unlock()
+}
+
+func (s *Service) isAutomaticProxyFailover(accountID, fromRev, toRev int64) bool {
+	if s == nil || accountID <= 0 || fromRev <= 0 || toRev <= fromRev {
+		return false
+	}
+	s.challengeMu.Lock()
+	defer s.challengeMu.Unlock()
+	chain := s.autoProxyFailovers[accountID]
+	if len(chain) == 0 {
+		return false
+	}
+	cur := fromRev
+	for range 32 {
+		next, ok := chain[cur]
+		if !ok || next <= cur {
+			return false
+		}
+		if next == toRev {
+			return true
+		}
+		cur = next
+	}
+	return false
+}
+
+func (s *Service) latestAutomaticProxyRevision(accountID, fromRev int64) int64 {
+	if s == nil || accountID <= 0 || fromRev <= 0 {
+		return fromRev
+	}
+	s.challengeMu.Lock()
+	defer s.challengeMu.Unlock()
+	chain := s.autoProxyFailovers[accountID]
+	if len(chain) == 0 {
+		return fromRev
+	}
+	cur := fromRev
+	for range 32 {
+		next, ok := chain[cur]
+		if !ok || next <= cur {
+			break
+		}
+		cur = next
+	}
+	return cur
+}
+
+func (s *Service) sameNativeAccountAllowingFailover(before, now domain.Account) bool {
+	if domain.NormalizeMailboxType(now.MailboxType) != domain.MailboxTypeICloud ||
+		!strings.EqualFold(before.Email, now.Email) ||
+		accountAppleLoginID(before) != accountAppleLoginID(now) {
+		return false
+	}
+	beforeRev, nowRev := proxyRevision(before), proxyRevision(now)
+	return beforeRev == nowRev || s.isAutomaticProxyFailover(before.ID, beforeRev, nowRev)
+}
+
+func (s *Service) effectiveProxyRevision(account domain.Account) int64 {
+	return s.latestAutomaticProxyRevision(account.ID, proxyRevision(account))
+}
+
 func (s *Service) EvictAccountTransport(accountID int64) {
+	s.ClearAutomaticProxyFailover(accountID)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	account, err := s.repo.GetAccount(ctx, accountID)
@@ -219,6 +321,16 @@ func (s *Service) EvictAccountTransport(accountID int64) {
 	})
 }
 
+// EvictAccountTransportForFailover reconnects APS/bootstrap workers after an
+// automatic proxy failover without cancelling active interactive 2FA challenges.
+func (s *Service) EvictAccountTransportForFailover(accountID int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	account, err := s.repo.GetAccount(ctx, accountID)
+	s.evictAPS(accountID, account, err)
+	s.evictRecoveryMailboxBootstrap(accountID, account, err)
+}
+
 func sameNativeAccount(before, now domain.Account) bool {
 	return domain.NormalizeMailboxType(now.MailboxType) == domain.MailboxTypeICloud &&
 		strings.EqualFold(before.Email, now.Email) && accountAppleLoginID(before) == accountAppleLoginID(now) &&
@@ -231,6 +343,7 @@ func (s *Service) checkedChallenge(ctx context.Context, accountID, adminID int64
 	}
 	ch, err := s.borrowNativeChallenge(accountID, adminID, id, false)
 	if err != nil {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", accountID, "challenge_id", id, "reason", "memory_missing")
 		return nil, err
 	}
 	if err := s.checkNativeAuthSource(ctx, ch); err != nil {
@@ -249,26 +362,31 @@ func (s *Service) checkNativeAuthSource(ctx context.Context, ch *nativeChallenge
 		return err
 	}
 	if ch.lifetime.Err() != nil || !s.now().Before(ch.expiresAt) {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", ch.account.ID, "challenge_id", ch.id, "reason", "lifetime_cancelled")
 		return ErrChallengeExpired
 	}
 	account, err := s.repo.GetAccount(ctx, ch.account.ID)
 	if errors.Is(err, store.ErrNotFound) {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", ch.account.ID, "challenge_id", ch.id, "reason", "account_missing")
 		return ErrChallengeExpired
 	}
 	if err != nil {
 		return err
 	}
-	if !sameNativeAccount(ch.account, account) || account.MailboxConfigVersion != ch.account.MailboxConfigVersion {
+	if !s.sameNativeAccountAllowingFailover(ch.account, account) || account.MailboxConfigVersion != ch.account.MailboxConfigVersion {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", ch.account.ID, "challenge_id", ch.id, "reason", "identity_or_proxy_changed")
 		return ErrChallengeExpired
 	}
 	current, err := s.repo.GetNativeSession(ctx, account.ID)
 	if errors.Is(err, store.ErrNotFound) && !ch.sourceMissing {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", ch.account.ID, "challenge_id", ch.id, "reason", "session_changed")
 		return store.ErrNativeAccountChanged
 	}
 	if err != nil && !(ch.sourceMissing && errors.Is(err, store.ErrNotFound)) {
 		return err
 	}
-	if err == nil && (ch.sourceMissing || current.SessionCiphertext != ch.source.SessionCiphertext || current.Status != ch.source.Status) {
+	if err == nil && (ch.sourceMissing || current.SessionCiphertext != ch.source.SessionCiphertext || (current.Status != ch.source.Status && current.Status != "expired")) {
+		slog.WarnContext(ctx, "auth_challenge_expired", "account_id", ch.account.ID, "challenge_id", ch.id, "reason", "session_changed")
 		return store.ErrNativeAccountChanged
 	}
 	if ch.deviceCipher != "" {
@@ -360,13 +478,13 @@ func (s *Service) publishNativeLoginSession(ctx context.Context, ch *nativeChall
 			if ch.generationKnown {
 				generation = ch.activeGeneration
 			}
-			err = repo.CompareAndSwapNativeLoginSessionForDevice(ctx, ch.source.SessionCiphertext, ch.sourceMissing, ch.account.MailboxConfigVersion, deviceCipher, generation, row, proxyRevision(ch.account))
+			err = repo.CompareAndSwapNativeLoginSessionForDevice(ctx, ch.source.SessionCiphertext, ch.sourceMissing, ch.account.MailboxConfigVersion, deviceCipher, generation, row, s.effectiveProxyRevision(ch.account))
 		} else if repo, ok := s.repo.(interface {
 			CompareAndSwapNativeLoginSession(context.Context, string, bool, int64, domain.NativeSession, int64) error
 		}); ok {
-			err = repo.CompareAndSwapNativeLoginSession(ctx, ch.source.SessionCiphertext, ch.sourceMissing, ch.account.MailboxConfigVersion, row, proxyRevision(ch.account))
+			err = repo.CompareAndSwapNativeLoginSession(ctx, ch.source.SessionCiphertext, ch.sourceMissing, ch.account.MailboxConfigVersion, row, s.effectiveProxyRevision(ch.account))
 		} else {
-			err = s.repo.SaveNativeSessionForAccount(ctx, row, proxyRevision(ch.account))
+			err = s.repo.SaveNativeSessionForAccount(ctx, row, s.effectiveProxyRevision(ch.account))
 		}
 		if err == nil {
 			ch.source, ch.sourceMissing = row, false
@@ -629,7 +747,7 @@ func (s *Service) ensureDevice(ctx context.Context, account domain.Account, tran
 			AccountID: account.ID, Provider: provider, DeviceIDHash: hex.EncodeToString(digest[:8]),
 			Provisioned: source.Provisioned || updated.AdiPBB64 != "", HasAPSCredential: source.HasAPSCredential || updated.APSTokenB64 != "",
 			DeviceCiphertext: ciphertext,
-		}, accountAppleLoginID(account), proxyRevision(account))
+		}, accountAppleLoginID(account), s.effectiveProxyRevision(account))
 		if err == nil {
 			source.DeviceCiphertext = ciphertext
 		}

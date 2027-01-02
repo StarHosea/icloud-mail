@@ -275,3 +275,25 @@ test("normalizeNativeAuthError maps INVALID_CREDENTIALS and APPLE_RISK_BLOCKED w
 
   setLocale("zh-CN");
 });
+
+test("normalizeNativeAuthError does not falsely claim APPLE_CHALLENGE_EXPIRED always exceeded 10 minutes", () => {
+  setLocale("zh-CN");
+  const zhExpired = normalizeNativeAuthError({
+    code: "APPLE_CHALLENGE_EXPIRED",
+    status: 410,
+    message: "raw",
+  });
+  assert.match(zhExpired.message, /验证会话已失效或超时/);
+  assert.doesNotMatch(zhExpired.message, /超过 10 分钟/);
+
+  setLocale("en-US");
+  const enExpired = normalizeNativeAuthError({
+    code: "APPLE_CHALLENGE_EXPIRED",
+    status: 410,
+    message: "raw",
+  });
+  assert.match(enExpired.message, /expired or was invalidated/i);
+  assert.doesNotMatch(enExpired.message, /over 10 min/i);
+
+  setLocale("zh-CN");
+});

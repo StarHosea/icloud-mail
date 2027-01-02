@@ -207,7 +207,7 @@ func (s *Service) checkFamilyAccount(ctx context.Context, before domain.Account)
 	if err != nil {
 		return err
 	}
-	if !sameNativeAccount(before, current) || before.MailboxConfigVersion != current.MailboxConfigVersion {
+	if !s.sameNativeAccountAllowingFailover(before, current) || before.MailboxConfigVersion != current.MailboxConfigVersion {
 		return ErrAccountUnavailable
 	}
 	return nil

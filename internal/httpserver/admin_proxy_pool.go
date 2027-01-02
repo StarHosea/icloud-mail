@@ -556,18 +556,40 @@ func (s *Server) switchPoolProxyWithTarget(ctx context.Context, id, accountID, r
 		if _, curRev, okRev, curErr := s.store.CurrentAccountProxyEndpoint(ctx, accountID); curErr == nil && okRev && curRev > p.Revision {
 			newRev = curRev
 		}
+		if !remove {
+			if advErr := s.store.AdvancePendingAuthChallengeProxyRevision(ctx, accountID, p.Revision, newRev); advErr != nil && s.logger != nil {
+				s.logger.Warn("代理切换后更新待验证会话代理版本失败", "account_id", accountID, "from_rev", p.Revision, "to_rev", newRev, "error", advErr.Error())
+			}
+			if s.familyService != nil {
+				s.familyService.RecordAutomaticProxyFailover(accountID, p.Revision, newRev)
+			}
+		}
 		nextCfg := netproxy.AccountConfig(rawEndpoint, "", accountID, newRev)
 		postSwitch := func() {
 			if evictor, ok := s.hmeSyncSnapshot().(interface{ EvictAccountTransport(int64) }); ok {
 				evictor.EvictAccountTransport(p.AccountID)
 			}
-			s.familyService.EvictAccountTransport(p.AccountID)
-			evictCtx, evictCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer evictCancel()
-			if err := s.evictAccountRuntime(evictCtx, p.AccountID); err != nil {
-				s.logger.Warn("代理切换后设备连接交接未完成", "account_id", p.AccountID)
+			if remove {
+				netproxy.ClearAccountRouteOverride(p.AccountID)
+				if s.familyService != nil {
+					s.familyService.EvictAccountTransport(p.AccountID)
+				}
+				evictCtx, evictCancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer evictCancel()
+				if err := s.evictAccountRuntime(evictCtx, p.AccountID); err != nil {
+					s.logger.Warn("代理切换后设备连接交接未完成", "account_id", p.AccountID)
+				}
+			} else {
+				if s.mailSyncObserver != nil {
+					s.mailSyncObserver.EvictAccountConnection(p.AccountID)
+				}
+				if s.familyService != nil {
+					s.familyService.EvictAccountTransportForFailover(p.AccountID)
+				}
 			}
-			s.familyService.ProbeAccountProxyEgressAsync(p.AccountID)
+			if s.familyService != nil {
+				s.familyService.ProbeAccountProxyEgressAsync(p.AccountID)
+			}
 		}
 		if takeAccountLock {
 			postSwitch()

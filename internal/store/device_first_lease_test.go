@@ -16,7 +16,7 @@ func TestCleanupStaleAccountLeasesExpiresChallengesWithoutUpdatedColumn(t *testi
 		s := newStubStore(&stubConn{execFn: func(q string, args []driver.NamedValue) (driver.Result, error) {
 			if strings.Contains(q, "UPDATE auth_challenges") {
 				challengeWrites++
-				if strings.Contains(q, "updated_at") || len(args) != 1 {
+				if strings.Contains(q, "updated_at") || len(args) != 1 || !strings.Contains(q, "initiator_admin_id=0") {
 					t.Fatalf("challenge schema mismatch: %s %v", q, args)
 				}
 				if failChallenges {

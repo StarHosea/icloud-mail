@@ -53,6 +53,8 @@ func classifyAdminUpstreamErrorCategory(err error) string {
 		return "native_setup_bridge_required"
 	case errors.Is(err, applenative.ErrNativeSessionExpired):
 		return "native_session_expired"
+	case errors.Is(err, applefamily.ErrChallengeExpired):
+		return "challenge_expired"
 	case applenative.IsNACRefreshFailedDelegateError(err):
 		return "native_delegate_nac_refresh_failed"
 	case errors.Is(err, applenative.ErrDelegateRejected):

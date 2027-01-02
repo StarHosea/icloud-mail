@@ -104,6 +104,7 @@ type Service struct {
 	challenges              challengeRegistry[*nativeChallenge]
 	addChallenges           challengeRegistry[*memberAddChallenge]
 	storeChallenges         challengeRegistry[*storeChallenge]
+	autoProxyFailovers      map[int64]map[int64]int64
 	storeAutoMu             sync.Mutex
 	storeAuto               map[int64]*storeAutoAttempt
 	plusRefresh             plusRefreshGroup

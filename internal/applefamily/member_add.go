@@ -780,7 +780,7 @@ func (s *Service) verifyFamilyMemberAddSelected(ctx context.Context, organizerID
 		}
 		defer organizer.close()
 		if organizer.session.Status == "authenticated" &&
-			sameNativeAccount(ch.organizer, organizer.account) &&
+			s.sameNativeAccountAllowingFailover(ch.organizer, organizer.account) &&
 			organizer.session.SessionCiphertext != ch.organizerSession.SessionCiphertext {
 			ch.organizerSession = organizer.session
 		}
