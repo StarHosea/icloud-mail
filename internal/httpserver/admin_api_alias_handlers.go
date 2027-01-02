@@ -221,6 +221,10 @@ func (s *Server) adminAPIDeleteAlias(c *gin.Context) {
 		writeAdminAPIAliasConfirmationPending(c)
 		return
 	}
+	if err := s.store.CheckBatchAliasDeletion(c.Request.Context(), id); err != nil {
+		s.adminAPIFinishAppleAliasDeleteFailure(c, mustSession(c), id, classifyAdminAPIAppleError(err))
+		return
+	}
 	if s.adminAPIDeleteCustomAlias(c, alias) {
 		return
 	}

@@ -490,6 +490,11 @@ func (s *Store) DeleteAlias(ctx context.Context, id int64) error {
 	if !currentEnabled && currentLastSyncError == domain.AppleAliasConfirmationPending {
 		return fmt.Errorf("delete alias: %w", ErrAliasConfirmationPending)
 	}
+	// ClaimPool takes a shared account lock. Recheck after locking the account
+	// for update, including local-only deletes which do not call Apple.
+	if err := checkAliasDeletionRow(s.txQueryRowContext(ctx, tx, protectedAliasLeaseSQL, []int64{id}, timestamp(s.now()))); err != nil {
+		return err
+	}
 	if err := s.closeDeletedAliasPoolLeasesTx(ctx, tx, id); err != nil {
 		return fmt.Errorf("close deleted alias leases: %w", err)
 	}

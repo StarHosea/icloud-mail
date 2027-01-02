@@ -182,6 +182,10 @@ func (s *Server) adminAPIPreflightAliasBatchDelete(
 		accountOrder = append(accountOrder, alias.AccountID)
 	}
 
+	if err := s.store.CheckBatchAliasDeletion(c.Request.Context(), aliasIDs...); err != nil {
+		s.adminAPIFinishBatchAliasDeleteFailure(c, adminSession, adminAPIBatchAliasDeleteError(err))
+		return nil, false
+	}
 	for _, accountID := range accountOrder {
 		account := accounts[accountID]
 		if domain.NormalizeMailboxType(account.MailboxType) != domain.MailboxTypeICloud {

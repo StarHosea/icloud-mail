@@ -15,6 +15,15 @@ import (
 	"icloud-api/internal/store"
 )
 
+func TestProtectedAliasDeleteConflict(t *testing.T) {
+	for _, classify := range []func(error) adminAPIAppleError{classifyAdminAPIAppleError, adminAPIBatchAliasDeleteError} {
+		result := classify(errors.Join(store.ErrPoolAliasLeased, errors.New("internal")))
+		if result.Status != 409 || result.Code != "POOL_ALIAS_LEASED" {
+			t.Fatalf("unexpected conflict: %+v", result)
+		}
+	}
+}
+
 type fakeAliasDeletionJobStore struct {
 	mu               sync.Mutex
 	aliases          map[int64]domain.Alias

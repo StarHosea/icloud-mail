@@ -1518,6 +1518,11 @@ func (s *Service) DeleteAlias(ctx context.Context, aliasID int64) (resultErr err
 	if initial.AccountID < 1 {
 		return errors.New("alias account ID must be positive")
 	}
+	release, err := guardAliasDeletion(ctx, deleteRepo, aliasID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	defer func() { s.reportAccountLock(ctx, initial.AccountID, resultErr) }()
 	if native, err := s.nativeHMEForOperation(ctx, initial.AccountID); err != nil {
 		return err

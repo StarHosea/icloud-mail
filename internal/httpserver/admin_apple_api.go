@@ -552,6 +552,12 @@ func classifyAdminAPIAppleError(err error) adminAPIAppleError {
 }
 
 func classifyAdminAPIAppleErrorAt(err error, now time.Time) (result adminAPIAppleError) {
+	if errors.Is(err, store.ErrPoolAliasLeased) {
+		return adminAPIAppleError{
+			Status: http.StatusConflict, Code: "POOL_ALIAS_LEASED",
+			Message: "邮箱池正在使用所选邮箱，请先释放未使用的租约，已使用的邮箱请通过邮箱池退役",
+		}
+	}
 	defer func() {
 		var upstream *apple.Error
 		if errors.As(err, &upstream) {

@@ -432,17 +432,6 @@ func (s *Store) RecoverStaleBatchJobItems(ctx context.Context, cutoff time.Time)
 	}
 	return recovered, nil
 }
-func (s *Store) CheckBatchAliasDeletion(ctx context.Context, id int64) error {
-	var count int
-	err := s.queryRowContext(ctx, `SELECT COUNT(*) FROM pool_leases WHERE alias_id=? AND (state IN ('used','retiring') OR (state='leased' AND expires_at>?))`, id, timestamp(s.now())).Scan(&count)
-	if err != nil {
-		return err
-	}
-	if count > 0 {
-		return ErrPoolAliasLeased
-	}
-	return nil
-}
 func (s *Store) GetBatchJobByIdempotency(ctx context.Context, adminID int64, key string) (BatchJob, error) {
 	if key == "" {
 		return BatchJob{}, ErrNotFound

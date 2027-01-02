@@ -242,7 +242,9 @@ func (s *Server) adminAPIDeleteCustomAlias(c *gin.Context, alias domain.Alias) b
 		return s.store.DeleteAlias(c.Request.Context(), alias.ID)
 	})
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrPoolAliasLeased) {
+			s.adminAPIFinishAppleAliasDeleteFailure(c, adminSession, alias.ID, classifyAdminAPIAppleError(err))
+		} else if errors.Is(err, store.ErrNotFound) {
 			writeAdminAPIError(c, http.StatusNotFound, "NOT_FOUND", "隐私邮箱不存在")
 		} else if errors.Is(err, store.ErrAliasConfirmationPending) {
 			writeAdminAPIAliasConfirmationPending(c)

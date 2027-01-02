@@ -559,7 +559,8 @@ paths:
         公共池接口使用 poolKey，只允许释放本项目未使用租约。
         同一路径挂载在管理 API 下时使用 adminSession 和 CSRF，允许将 alias_id=0 且 state=used
         的已删号历史租约归档为 retired；再次释放该 retired 孤儿租约返回原记录。归档不使地址重新可分配。
-        删除关联别名时，leased 自动转 expired，used/retiring 自动转 retired。
+        普通别名删除会保护未过期的 leased、used 和 retiring 租约。删除整个主号时，
+        关联的 leased 自动转 expired，used/retiring 自动转 retired。
       servers: [{url: "https://HOST"}, {url: "https://HOST/{admin_path}", variables: {admin_path: {default: admin}}}]
       security: [{poolKey: []}, {adminSession: []}]
       parameters:
@@ -3596,7 +3597,7 @@ paths:
         "401": {$ref: "#/components/responses/AdminAuthUnauthorized"}
         "403": {$ref: "#/components/responses/AdminCSRFForbidden"}
         "404": {$ref: "#/components/responses/AdminAliasOrMailGroupNotFound"}
-        "409": {description: 邮箱仍处于受保护或进行中的任务状态}
+        "409": {description: 邮箱仍处于受保护或进行中的任务状态。POOL_ALIAS_LEASED 表示租约为未到期的 leased，或已进入 used、retiring 状态。}
         "500": {$ref: "#/components/responses/AdminInternalError"}
   /api/v1/aliases/{id}/reveal:
     servers: *icloudPlusAdminServers
@@ -11774,6 +11775,8 @@ components:
             $ref: "#/components/schemas/APIErrorEnvelope"
     AdminBatchAliasDeleteConflict:
       description: |
+        POOL_ALIAS_LEASED 表示所选邮箱存在有效租约，预检不通过时整批不执行。
+        任务开始后新取得租约的邮箱在执行前单独检查并拒绝删除。
         批量删除的邮箱不满足 Apple 删除条件，例如主号尚未完成 Apple 登录、存在同步错误、
         使用自定义邮箱模式，或邮箱仍在等待 Apple 目录确认。
         异步请求还包括 BATCH_DELETE_IN_PROGRESS（当前管理员已有 active 任务或凭据正在轮换）

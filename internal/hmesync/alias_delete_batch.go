@@ -14,6 +14,23 @@ import (
 
 type aliasDeletionProgressKey struct{}
 
+type poolAliasDeletionGuard interface {
+	GuardAliasDeletion(context.Context, int64, time.Time) (func(), error)
+}
+
+func guardAliasDeletion(ctx context.Context, repo AliasDeletionRepository, id int64) (func(), error) {
+	guard, ok := repo.(poolAliasDeletionGuard)
+	// Pool retirement has already reserved its aliases and owns finalization.
+	if !ok || aliasDeletionFinalizerFromContext(ctx) != nil {
+		return func() {}, nil
+	}
+	until, ok := ctx.Deadline()
+	if !ok {
+		until = time.Now().Add(aliasDeletionRecoveryLimit)
+	}
+	return guard.GuardAliasDeletion(ctx, id, until.Add(aliasDeletePersistTimeout))
+}
+
 // WithAliasDeletionProgress reports each input item exactly once as DeleteAliases
 // finishes it, including invalid, duplicate, failed and cancelled items. Reports
 // may arrive out of input order and concurrently for different accounts; callers
@@ -254,7 +271,7 @@ func (s *Service) DeleteAliases(ctx context.Context, aliasIDs []int64) ([]AliasD
 						batch := aliasDeletionBatch{s: s, repo: deleteRepo, client: deleteClient, accountID: group.accountID, waitCooldown: waitCooldown}
 						batch.recovery = newAliasDeletionRecovery(ctx)
 						for _, item := range group.items {
-							complete(item, batch.delete(ctx, item.aliasID))
+							complete(item, batch.deleteGuarded(ctx, item.aliasID))
 						}
 						return nil
 					})
@@ -409,6 +426,15 @@ type aliasDeletionBatch struct {
 	valid        bool
 	recovery     *aliasDeletionRecovery // Only opt-in DeleteAliases, never DeleteAlias.
 	waitCooldown func(context.Context, time.Duration) error
+}
+
+func (b *aliasDeletionBatch) deleteGuarded(ctx context.Context, aliasID int64) error {
+	release, err := guardAliasDeletion(ctx, b.repo, aliasID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return b.delete(ctx, aliasID)
 }
 
 func (b *aliasDeletionBatch) delete(ctx context.Context, aliasID int64) error {

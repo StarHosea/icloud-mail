@@ -3,7 +3,46 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strconv"
+	"time"
 )
+
+const protectedAliasLeaseSQL = `SELECT EXISTS (SELECT 1 FROM pool_leases
+	WHERE alias_id=ANY($1::bigint[]) AND (state IN ('used','retiring') OR (state='leased' AND expires_at>$2)))`
+
+func checkAliasDeletionRow(row *sql.Row) error {
+	var protected bool
+	if err := row.Scan(&protected); err != nil {
+		return err
+	}
+	if protected {
+		return ErrPoolAliasLeased
+	}
+	return nil
+}
+
+func (s *Store) CheckBatchAliasDeletion(ctx context.Context, ids ...int64) error {
+	return checkAliasDeletionRow(s.queryRowContext(ctx, protectedAliasLeaseSQL, ids, timestamp(s.now())))
+}
+
+// Reserve the same scope ClaimPool locks and rechecks before issuing leases.
+// Do not hold a SQL transaction open across calls to Apple.
+func (s *Store) GuardAliasDeletion(ctx context.Context, id int64, until time.Time) (func(), error) {
+	token, err := s.AcquirePublishLease(ctx, []string{"alias:" + strconv.FormatInt(id, 10)}, until)
+	if err != nil {
+		return nil, err
+	}
+	release := func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = s.ReleasePublishLease(cleanup, token)
+	}
+	if err := s.CheckBatchAliasDeletion(ctx, id); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
 
 // Call after acquiring the pool lock and then the account lock, in the same
 // transaction that deletes the alias. Historical bindings survive the cascade.
